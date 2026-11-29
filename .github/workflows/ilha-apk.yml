@@ -1,0 +1,50 @@
+name: Ilha - gerar APK
+
+# Só roda quando o app Ilha muda; os sites não são afetados.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ilha-app/**"
+      - ".github/workflows/ilha-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ilha-app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Compilar
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk Ilha.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ilha-apk
+          path: ilha-app/Ilha.apk
+
+      - name: Publicar release com o APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="ilha-v1.0.${{ github.run_number }}"
+          gh release create "$TAG" Ilha.apk \
+            --title "Ilha $TAG" \
+            --notes "APK do app Ilha (dynamic island + central de controle). Baixe o Ilha.apk e instale no tablet." \
+            --latest

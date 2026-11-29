@@ -1,0 +1,619 @@
+package com.kadu.ilha
+
+import android.app.ActivityOptions
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.graphics.drawable.Icon
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Vibrator
+import android.provider.AlarmClock
+import android.provider.MediaStore
+import android.provider.Settings
+import android.view.Gravity
+import android.view.WindowManager
+import android.widget.Toast
+
+data class MediaInfo(
+    val pkg: String,
+    val title: String,
+    val artist: String,
+    val playing: Boolean,
+    val art: Bitmap?,
+    val sessionActivity: PendingIntent?,
+)
+
+/**
+ * Serviço em primeiro plano: mantém a ilha desenhada por cima de tudo, o tempo todo.
+ */
+class IslandService : Service() {
+
+    companion object {
+        const val CHANNEL = "ilha"
+        const val ACTION_TOGGLE = "com.kadu.ilha.TOGGLE"
+        const val ACTION_STOP = "com.kadu.ilha.STOP"
+
+        @Volatile
+        var running = false
+
+        fun start(ctx: Context) {
+            ctx.startForegroundService(Intent(ctx, IslandService::class.java))
+        }
+
+        fun stop(ctx: Context) {
+            ctx.stopService(Intent(ctx, IslandService::class.java))
+        }
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var wm: WindowManager
+    private lateinit var audio: AudioManager
+    private lateinit var nm: NotificationManager
+    private var lp: WindowManager.LayoutParams? = null
+    private var view: IslandView? = null
+    private var hiddenByUser = false
+    lateinit var ai: AiClient
+        private set
+
+    private var batteryPct = -1
+    private var charging = false
+
+    private var msm: MediaSessionManager? = null
+    private var controller: MediaController? = null
+    private var mediaReady = false
+
+    private var cameraManager: CameraManager? = null
+    private var torchId: String? = null
+    private var torchOn = false
+
+    private val flagsBase =
+        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    // ---------------------------------------------------------------- ciclo de vida
+
+    override fun onCreate() {
+        super.onCreate()
+        running = true
+        wm = getSystemService(WindowManager::class.java)
+        audio = getSystemService(AudioManager::class.java)
+        nm = getSystemService(NotificationManager::class.java)
+        ai = AiClient(this)
+
+        createChannel()
+        startAsForeground()
+
+        reg(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        reg(tickReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_SCREEN_ON)
+        })
+        Config.prefs(this).registerOnSharedPreferenceChangeListener(prefListener)
+
+        IslandBus.onPosted = { n -> view?.peekNotif(n) }
+        IslandBus.onChanged = { view?.onNotifsChanged() }
+        IslandBus.onListenerConnected = { if (!mediaReady) setupMedia() }
+
+        setupTorch()
+        setupMedia()
+        showIsland()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_TOGGLE -> {
+                if (view != null) {
+                    hiddenByUser = true
+                    removeIsland()
+                } else {
+                    hiddenByUser = false
+                    showIsland()
+                }
+            }
+            ACTION_STOP -> {
+                Config.prefs(this).edit().putBoolean(K.ENABLED, false).apply()
+                stopSelf()
+            }
+            else -> showIsland()
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        running = false
+        removeIsland()
+        try { unregisterReceiver(batteryReceiver) } catch (e: Exception) { }
+        try { unregisterReceiver(tickReceiver) } catch (e: Exception) { }
+        Config.prefs(this).unregisterOnSharedPreferenceChangeListener(prefListener)
+        IslandBus.onPosted = null
+        IslandBus.onChanged = null
+        IslandBus.onListenerConnected = null
+        try { msm?.removeOnActiveSessionsChangedListener(sessionsListener) } catch (e: Exception) { }
+        try { controller?.unregisterCallback(mediaCallback) } catch (e: Exception) { }
+        try { cameraManager?.unregisterTorchCallback(torchCallback) } catch (e: Exception) { }
+        handler.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        view?.onScreenChanged()
+        applyPosition()
+    }
+
+    // ---------------------------------------------------------------- janela
+
+    private fun showIsland() {
+        if (view != null || hiddenByUser) return
+        if (!Settings.canDrawOverlays(this)) {
+            updateNotification("Falta a permissão de sobreposição — toque para configurar")
+            return
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            flagsBase or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        )
+        params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+        params.title = "Ilha"
+        lp = params
+        computePosition(params)
+
+        val v = IslandView(this)
+        try {
+            wm.addView(v.root, params)
+            view = v
+            updateNotification(null)
+        } catch (e: Exception) {
+            updateNotification("Não foi possível mostrar a ilha: ${e.message}")
+        }
+    }
+
+    private fun removeIsland() {
+        val v = view ?: return
+        view = null
+        v.dispose()
+        try { wm.removeView(v.root) } catch (e: Exception) { }
+    }
+
+    private fun computePosition(p: WindowManager.LayoutParams) {
+        val c = Config.load(this)
+        p.x = dp(c.offX)
+        p.y = dp(c.offY) + if (c.belowStatusBar) statusBarHeight() else 0
+    }
+
+    fun applyPosition() {
+        val p = lp ?: return
+        val v = view ?: return
+        computePosition(p)
+        try { wm.updateViewLayout(v.root, p) } catch (e: Exception) { }
+    }
+
+    fun windowY(): Int = lp?.y ?: 0
+
+    /** Aberta = janela pode receber teclado e o botão voltar. */
+    fun setWindowExpanded(expanded: Boolean) {
+        val p = lp ?: return
+        val v = view ?: return
+        p.flags = if (expanded) flagsBase else flagsBase or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        try { wm.updateViewLayout(v.root, p) } catch (e: Exception) { }
+    }
+
+    private fun statusBarHeight(): Int {
+        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else dp(24)
+    }
+
+    // ---------------------------------------------------------------- notificação fixa
+
+    private fun createChannel() {
+        val ch = NotificationChannel(CHANNEL, "Ilha ativa", NotificationManager.IMPORTANCE_MIN)
+        ch.setShowBadge(false)
+        ch.description = "Mantém a ilha funcionando o tempo todo"
+        nm.createNotificationChannel(ch)
+    }
+
+    private fun buildNotification(text: String?): Notification {
+        val f = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        val open = PendingIntent.getActivity(this, 0, Intent(this, SettingsActivity::class.java), f)
+        val toggle = PendingIntent.getService(
+            this, 1, Intent(this, IslandService::class.java).setAction(ACTION_TOGGLE), f
+        )
+        val stop = PendingIntent.getService(
+            this, 2, Intent(this, IslandService::class.java).setAction(ACTION_STOP), f
+        )
+        return Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("Ilha ativa")
+            .setContentText(text ?: "Toque para personalizar")
+            .setContentIntent(open)
+            .setOngoing(true)
+            .addAction(Notification.Action.Builder(null as Icon?, "Ocultar/mostrar", toggle).build())
+            .addAction(Notification.Action.Builder(null as Icon?, "Desligar", stop).build())
+            .build()
+    }
+
+    private fun startAsForeground() {
+        val n = buildNotification(null)
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(1, n)
+        }
+    }
+
+    private fun updateNotification(text: String?) {
+        try { nm.notify(1, buildNotification(text)) } catch (e: Exception) { }
+    }
+
+    // ---------------------------------------------------------------- receptores
+
+    private fun reg(r: BroadcastReceiver, f: IntentFilter) {
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(r, f, Context.RECEIVER_EXPORTED)
+        else registerReceiver(r, f)
+    }
+
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+            batteryPct = if (level >= 0) level * 100 / scale else -1
+            val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+            view?.onBattery()
+        }
+    }
+
+    private val tickReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            view?.onTick()
+        }
+    }
+
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        when {
+            key == K.ENABLED -> if (!Config.load(this).enabled) stopSelf()
+            key != null && (key.startsWith("ai_") || key == K.START_ON_BOOT) -> Unit
+            else -> {
+                view?.applyConfig()
+                applyPosition()
+            }
+        }
+    }
+
+    fun batteryText(): String =
+        if (batteryPct < 0) "" else "$batteryPct%" + if (charging) " ⚡" else ""
+
+    // ---------------------------------------------------------------- mídia
+
+    private val sessionsListener =
+        MediaSessionManager.OnActiveSessionsChangedListener { list -> pickController(list) }
+
+    private val mediaCallback = object : MediaController.Callback() {
+        override fun onPlaybackStateChanged(state: PlaybackState?) {
+            view?.onMediaChanged()
+        }
+
+        override fun onMetadataChanged(metadata: MediaMetadata?) {
+            view?.onMediaChanged()
+        }
+
+        override fun onSessionDestroyed() {
+            try { controller?.unregisterCallback(this) } catch (e: Exception) { }
+            controller = null
+            refreshSessions()
+        }
+    }
+
+    private fun listenerComponent() = ComponentName(this, NotifListener::class.java)
+
+    private fun setupMedia() {
+        val m = getSystemService(MediaSessionManager::class.java) ?: return
+        msm = m
+        try {
+            m.addOnActiveSessionsChangedListener(sessionsListener, listenerComponent(), handler)
+            mediaReady = true
+            pickController(m.getActiveSessions(listenerComponent()))
+        } catch (e: SecurityException) {
+            mediaReady = false // falta o acesso às notificações
+        }
+    }
+
+    private fun refreshSessions() {
+        try {
+            pickController(msm?.getActiveSessions(listenerComponent()))
+        } catch (e: Exception) {
+            view?.onMediaChanged()
+        }
+    }
+
+    private fun pickController(list: List<MediaController>?) {
+        val best = list?.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+            ?: list?.firstOrNull()
+        val current = controller
+        if (best != null && current != null && best.sessionToken == current.sessionToken) {
+            view?.onMediaChanged()
+            return
+        }
+        try { current?.unregisterCallback(mediaCallback) } catch (e: Exception) { }
+        controller = best
+        best?.registerCallback(mediaCallback, handler)
+        view?.onMediaChanged()
+    }
+
+    fun mediaInfo(): MediaInfo? {
+        val c = controller ?: return null
+        val md = c.metadata
+        val title = md?.getString(MediaMetadata.METADATA_KEY_TITLE)
+            ?: md?.description?.title?.toString() ?: ""
+        if (title.isBlank()) return null
+        val artist = md?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: ""
+        val art = md?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: md?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+        val playing = c.playbackState?.state == PlaybackState.STATE_PLAYING
+        return MediaInfo(c.packageName, title, artist, playing, art, c.sessionActivity)
+    }
+
+    fun mediaToggle() {
+        val c = controller ?: return
+        if (c.playbackState?.state == PlaybackState.STATE_PLAYING) c.transportControls.pause()
+        else c.transportControls.play()
+    }
+
+    fun mediaNext() { controller?.transportControls?.skipToNext() }
+    fun mediaPrev() { controller?.transportControls?.skipToPrevious() }
+
+    // ---------------------------------------------------------------- lanterna
+
+    private val torchCallback = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+            if (cameraId == torchId) {
+                torchOn = enabled
+                view?.onTilesChanged()
+            }
+        }
+    }
+
+    private fun setupTorch() {
+        try {
+            val cm = getSystemService(CameraManager::class.java) ?: return
+            cameraManager = cm
+            torchId = cm.cameraIdList.firstOrNull {
+                cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+            cm.registerTorchCallback(torchCallback, handler)
+        } catch (e: Exception) { }
+    }
+
+    // ---------------------------------------------------------------- atalhos
+
+    fun isTileActive(id: String): Boolean = try {
+        when (id) {
+            "lanterna" -> torchOn
+            "nao_perturbe" -> nm.currentInterruptionFilter.let {
+                it != NotificationManager.INTERRUPTION_FILTER_ALL &&
+                    it != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+            }
+            "rotacao" -> Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
+            "som" -> audio.ringerMode == AudioManager.RINGER_MODE_NORMAL
+            else -> false
+        }
+    } catch (e: Exception) {
+        false
+    }
+
+    fun tileEmoji(t: TileDef): String = when (t.id) {
+        "som" -> when (audio.ringerMode) {
+            AudioManager.RINGER_MODE_VIBRATE -> "📳"
+            AudioManager.RINGER_MODE_SILENT -> "🔕"
+            else -> "🔔"
+        }
+        "rotacao" -> if (isTileActive("rotacao")) "🔄" else "🔒"
+        else -> t.emoji
+    }
+
+    fun tileLabel(t: TileDef): String = when (t.id) {
+        "som" -> when (audio.ringerMode) {
+            AudioManager.RINGER_MODE_VIBRATE -> "Vibrar"
+            AudioManager.RINGER_MODE_SILENT -> "Silencioso"
+            else -> "Som"
+        }
+        "rotacao" -> if (isTileActive("rotacao")) "Rotação" else "Travada"
+        else -> t.label
+    }
+
+    /** Executa o atalho. Retorna true quando o painel deve fechar. */
+    fun performTile(id: String): Boolean {
+        when (id) {
+            "lanterna" -> {
+                val tid = torchId
+                if (tid == null) {
+                    toast("Este aparelho não tem lanterna")
+                } else {
+                    try {
+                        cameraManager?.setTorchMode(tid, !torchOn)
+                    } catch (e: Exception) {
+                        toast("A lanterna está ocupada")
+                    }
+                }
+                return false
+            }
+            "wifi" -> return launch(Intent(Settings.Panel.ACTION_WIFI))
+            "internet" -> return launch(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY))
+            "bluetooth" -> return launch(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+            "volume" -> return launch(Intent(Settings.Panel.ACTION_VOLUME))
+            "camera" -> return launch(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
+            "calculadora" -> return launch(
+                Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALCULATOR)
+            )
+            "timer" -> return launch(Intent(AlarmClock.ACTION_SHOW_TIMERS))
+            "ajustes" -> return launch(Intent(Settings.ACTION_SETTINGS))
+            "ilha" -> {
+                openIslandSettings()
+                return true
+            }
+            "ia" -> {
+                view?.focusAiInput()
+                return false
+            }
+            "nao_perturbe" -> {
+                if (!nm.isNotificationPolicyAccessGranted) {
+                    requestDnd()
+                    return true
+                }
+                nm.setInterruptionFilter(
+                    if (isTileActive("nao_perturbe")) NotificationManager.INTERRUPTION_FILTER_ALL
+                    else NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                )
+                return false
+            }
+            "rotacao" -> {
+                if (!Settings.System.canWrite(this)) {
+                    requestWriteSettings()
+                    return true
+                }
+                Settings.System.putInt(
+                    contentResolver, Settings.System.ACCELEROMETER_ROTATION,
+                    if (isTileActive("rotacao")) 0 else 1
+                )
+                return false
+            }
+            "som" -> {
+                @Suppress("DEPRECATION")
+                val hasVib = getSystemService(Vibrator::class.java)?.hasVibrator() == true
+                val next = when (audio.ringerMode) {
+                    AudioManager.RINGER_MODE_NORMAL ->
+                        if (hasVib) AudioManager.RINGER_MODE_VIBRATE else AudioManager.RINGER_MODE_SILENT
+                    AudioManager.RINGER_MODE_VIBRATE -> AudioManager.RINGER_MODE_SILENT
+                    else -> AudioManager.RINGER_MODE_NORMAL
+                }
+                try {
+                    audio.ringerMode = next
+                } catch (e: SecurityException) {
+                    requestDnd()
+                    return true
+                }
+                return false
+            }
+        }
+        return false
+    }
+
+    private fun requestDnd() {
+        toast("Permita o acesso ao Não perturbe para a Ilha")
+        launch(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+    }
+
+    fun requestWriteSettings() {
+        toast("Permita que a Ilha altere configurações do sistema")
+        launch(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
+    }
+
+    fun openIslandSettings() {
+        launch(Intent(this, SettingsActivity::class.java))
+    }
+
+    // ---------------------------------------------------------------- brilho e volume
+
+    fun brightness(): Int = try {
+        Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+    } catch (e: Exception) {
+        128
+    }
+
+    fun setBrightness(v: Int): Boolean {
+        if (!Settings.System.canWrite(this)) return false
+        return try {
+            Settings.System.putInt(
+                contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE,
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+            )
+            Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, v.coerceIn(1, 255))
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    fun volumeMax(): Int = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+    fun volume(): Int = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+    fun setVolume(v: Int) {
+        try { audio.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0) } catch (e: Exception) { }
+    }
+
+    // ---------------------------------------------------------------- abrir coisas
+
+    /** Retorna true se abriu algo (o painel então fecha). */
+    fun launch(i: Intent): Boolean {
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            startActivity(i)
+            true
+        } catch (e: Exception) {
+            toast("Não disponível neste aparelho")
+            false
+        }
+    }
+
+    fun sendPending(pi: PendingIntent?): Boolean {
+        if (pi == null) return false
+        return try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                val opts = ActivityOptions.makeBasic()
+                    .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                pi.send(this, 0, null, null, null, null, opts.toBundle())
+            } else {
+                pi.send()
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    fun openNotif(n: NotifInfo) {
+        if (!sendPending(n.intent)) {
+            packageManager.getLaunchIntentForPackage(n.pkg)?.let { launch(it) }
+        }
+    }
+
+    fun toast(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+}
