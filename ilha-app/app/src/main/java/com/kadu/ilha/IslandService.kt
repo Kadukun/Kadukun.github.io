@@ -344,6 +344,7 @@ class IslandService : Service() {
     private fun listenerComponent() = ComponentName(this, NotifListener::class.java)
 
     private fun setupMedia() {
+        if (!BuildConfig.NOTIFICATIONS) return
         val m = getSystemService(MediaSessionManager::class.java) ?: return
         msm = m
         try {

@@ -31,20 +31,23 @@ jobs:
       - name: Compilar
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk Ilha.apk
+          ./gradlew assembleLiteDebug assembleCompletoDebug --stacktrace
+          cp app/build/outputs/apk/lite/debug/app-lite-debug.apk Ilha.apk
+          cp app/build/outputs/apk/completo/debug/app-completo-debug.apk Ilha-completo.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: Ilha-apk
-          path: ilha-app/Ilha.apk
+          path: |
+            ilha-app/Ilha.apk
+            ilha-app/Ilha-completo.apk
 
       - name: Publicar release com o APK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="ilha-v1.0.${{ github.run_number }}"
-          gh release create "$TAG" Ilha.apk \
+          gh release create "$TAG" Ilha.apk Ilha-completo.apk \
             --title "Ilha $TAG" \
-            --notes "APK do app Ilha (dynamic island + central de controle). Baixe o Ilha.apk e instale no tablet." \
+            --notes "Ilha.apk = versão Lite (instala sem bloqueio do Play Protect). Ilha-completo.apk = com pop-ups de notificação e música (pode ser bloqueado pelo Play Protect)." \
             --latest

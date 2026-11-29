@@ -129,8 +129,10 @@ class SettingsActivity : Activity() {
         section("Permissões")
         perm("Sobrepor outros apps", "Obrigatória: é o que desenha a ilha na tela.",
             { Settings.canDrawOverlays(this) }) { openOverlaySettings() }
-        perm("Acesso às notificações", "Pop-ups de notificação e controle de música.",
-            { listenerEnabled() }) { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+        if (BuildConfig.NOTIFICATIONS) {
+            perm("Acesso às notificações", "Pop-ups de notificação e controle de música.",
+                { listenerEnabled() }) { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+        }
         perm("Bateria sem restrições", "Impede a Samsung de fechar a ilha em segundo plano.",
             { getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName) }) { requestBattery() }
         perm("Alterar configurações do sistema", "Controle de brilho e rotação.",
@@ -140,6 +142,12 @@ class SettingsActivity : Activity() {
         perm("Acesso ao Não perturbe", "Botões Não perturbe e Silencioso.",
             { getSystemService(NotificationManager::class.java).isNotificationPolicyAccessGranted }) {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+        }
+        if (!BuildConfig.NOTIFICATIONS) {
+            note(
+                "Versão Lite: sem pop-ups de notificação e sem controle de música, " +
+                    "para instalar sem o bloqueio do Play Protect. Todo o resto funciona."
+            )
         }
         note(
             "Se algum acesso aparecer cinza ou bloqueado (APK instalado fora da Play Store): " +
@@ -168,9 +176,11 @@ class SettingsActivity : Activity() {
         section("O que mostrar")
         switchRow("Relógio na pílula", K.SHOW_CLOCK, true)
         switchRow("Bateria na pílula", K.SHOW_BATTERY, true)
-        switchRow("Música tocando (pílula e painel)", K.SHOW_MEDIA, true)
-        switchRow("Pop-up quando chega notificação", K.SHOW_POPUP, true)
-        switchRow("Lista de notificações no painel", K.SHOW_NOTIF_LIST, true)
+        if (BuildConfig.NOTIFICATIONS) {
+            switchRow("Música tocando (pílula e painel)", K.SHOW_MEDIA, true)
+            switchRow("Pop-up quando chega notificação", K.SHOW_POPUP, true)
+            switchRow("Lista de notificações no painel", K.SHOW_NOTIF_LIST, true)
+        }
         switchRow("Barras de brilho e volume", K.SHOW_SLIDERS, true)
         switchRow("Assistente de IA no painel", K.SHOW_AI, true)
         switchRow("Vibrar ao tocar", K.HAPTICS, true)
