@@ -17,7 +17,7 @@
         android:allowBackup="true"
         android:icon="@drawable/ic_launcher"
         android:label="Ilha"
-        android:theme="@android:style/Theme.DeviceDefault.DayNight">
+        android:theme="@style/IlhaTema">
 
         <activity
             android:name=".SettingsActivity"

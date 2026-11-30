@@ -1,5 +1,6 @@
 package com.kadu.ilha
 
+import android.accessibilityservice.AccessibilityService
 import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationChannel
@@ -30,6 +31,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.view.Display
 import android.os.Vibrator
 import android.provider.AlarmClock
 import android.provider.MediaStore
@@ -141,6 +144,7 @@ class IslandService : Service() {
         setupTorch()
         setupMedia()
         showIsland()
+        handler.postDelayed(sampleLoop, 2000)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -290,6 +294,7 @@ class IslandService : Service() {
     private fun removeIsland() {
         val v = view ?: return
         view = null
+        focusable = false
         v.dispose()
         try { islandWm?.removeView(v.root) } catch (e: Exception) { }
         islandWm = null
@@ -315,29 +320,26 @@ class IslandService : Service() {
     fun windowY(): Int = lp?.y ?: 0
 
     /** Aberta = janela pode receber teclado e o botão voltar. */
+    private var focusable = false
+
+    /** Abrir a central NÃO pega o foco: o teclado do app de baixo continua aberto e nada treme. */
     fun setWindowExpanded(expanded: Boolean) {
+        if (!expanded) setWindowFocusable(false)
+    }
+
+    fun isWindowFocusable() = focusable
+
+    /** Só fica "focável" quando você toca no campo da IA (aí precisa do teclado). */
+    fun setWindowFocusable(f: Boolean) {
         val p = lp ?: return
         val v = view ?: return
-        val c = Config.load(this)
-        var f = if (expanded) flagsBase else flagsBase or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-        val glass = expanded && c.iosStyle
-        if (glass) {
-            // fundo escurecido e desfocado atrás do painel (vidro líquido)
-            f = f or WindowManager.LayoutParams.FLAG_DIM_BEHIND
-            p.dimAmount = 0.18f
-            if (blurAvailable() && c.blur > 0) {
-                f = f or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                p.blurBehindRadius = dp(c.blur)
-            }
-        } else {
-            p.dimAmount = 0f
-            if (Build.VERSION.SDK_INT >= 31) p.blurBehindRadius = 0
-        }
-        p.flags = f
+        if (focusable == f) return
+        focusable = f
+        p.flags = if (f) flagsBase else flagsBase or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        p.dimAmount = 0f
         try { islandWm?.updateViewLayout(v.root, p) } catch (e: Exception) { }
     }
 
-    /** O desfoque entre janelas existe a partir do Android 12 e pode estar desligado (economia de bateria). */
     fun blurAvailable(): Boolean = Build.VERSION.SDK_INT >= 31 && wm.isCrossWindowBlurEnabled
 
     fun statusBarHeight(): Int {
@@ -423,6 +425,84 @@ class IslandService : Service() {
             }
         }
     }
+
+    // ---------------------------------------------------------------- tema adaptativo (cor do fundo)
+
+    /** Cor do fundo atrás da ilha (lida pelo modo acessibilidade). */
+    var sampledColor: Int? = null
+        private set
+
+    private val sampleLoop = object : Runnable {
+        override fun run() {
+            sampleBackground()
+            handler.postDelayed(this, 3000)
+        }
+    }
+
+    private fun sampleBackground() {
+        val v = view ?: return
+        if (Build.VERSION.SDK_INT < 30) return
+        if (Config.load(this).theme != "adaptativo" || v.expanded) return
+        val a11y = IslandA11yService.instance ?: return
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm != null && !pm.isInteractive) return
+        try {
+            a11y.takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : AccessibilityService.TakeScreenshotCallback {
+                override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                    val hb = result.hardwareBuffer
+                    try {
+                        val hw = Bitmap.wrapHardwareBuffer(hb, result.colorSpace)
+                        if (hw != null) {
+                            val bmp = hw.copy(Bitmap.Config.ARGB_8888, false)
+                            hw.recycle()
+                            val c = averageBesideIsland(bmp)
+                            bmp.recycle()
+                            if (c != null && c != sampledColor) {
+                                sampledColor = c
+                                view?.onSampledColor()
+                            }
+                        }
+                    } catch (e: Exception) {
+                    } finally {
+                        hb.close()
+                    }
+                }
+
+                override fun onFailure(errorCode: Int) {}
+            })
+        } catch (e: Exception) { }
+    }
+
+    /** Média da cor dos dois lados da ilha (não embaixo dela, para não ler a própria ilha). */
+    private fun averageBesideIsland(b: Bitmap): Int? {
+        val c = Config.load(this)
+        val cx = b.width / 2 + dp(c.offX)
+        val half = dp(c.pillW) / 2 + dp(c.touchPad) + dp(8)
+        val band = dp(56)
+        val yEnd = ((lp?.y ?: 0) + dp(c.pillH)).coerceIn(1, b.height)
+        val stepPx = dp(4).coerceAtLeast(1)
+        var r = 0L
+        var g = 0L
+        var bl = 0L
+        var n = 0
+        val ranges = listOf((cx - half - band) until (cx - half), (cx + half) until (cx + half + band))
+        for (range in ranges) {
+            for (x in range step stepPx) {
+                if (x < 0 || x >= b.width) continue
+                for (y in 0 until yEnd step stepPx) {
+                    val px = b.getPixel(x, y)
+                    r += android.graphics.Color.red(px)
+                    g += android.graphics.Color.green(px)
+                    bl += android.graphics.Color.blue(px)
+                    n++
+                }
+            }
+        }
+        if (n == 0) return null
+        return android.graphics.Color.rgb((r / n).toInt(), (g / n).toInt(), (bl / n).toInt())
+    }
+
+    fun ringerMode(): Int = audio.ringerMode
 
     fun batteryText(): String =
         if (batteryPct < 0) "" else "$batteryPct%" + if (charging) " ⚡" else ""

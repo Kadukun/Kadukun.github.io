@@ -86,7 +86,7 @@ class SettingsActivity : Activity() {
         content.addView(TextView(this).apply {
             text = "🏝️ Ilha"
             textSize = 32f
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = PixelFont.get(this@SettingsActivity, true)
         })
         note(
             "Sua dynamic island com central de controle e assistente de IA. " +
@@ -97,7 +97,7 @@ class SettingsActivity : Activity() {
         val master = Switch(this).apply {
             text = "Ilha ativa"
             textSize = 20f
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = PixelFont.get(this@SettingsActivity, true)
             setPadding(0, dp(14), 0, dp(14))
         }
         lateinit var syncMaster: () -> Unit
@@ -162,6 +162,25 @@ class SettingsActivity : Activity() {
                 "e deixe a Ilha fora de \"Apps em suspensão\"."
         )
 
+        // ---- tema
+        section("Tema")
+        choice(K.THEME, "nuvem", listOf(
+            "nuvem" to "☁ Nuvem (azul-bebê com a ovelhinha em pixel art)",
+            "classico" to "Clássico (cor fixa, escolha abaixo em Aparência)",
+            "adaptativo" to "Adaptativo (pega a cor da tela atrás da ilha)",
+        ))
+        note("O adaptativo usa o modo \"Ficar por cima da barra de status\" (acessibilidade) para ver a cor do topo da tela a cada 3 segundos. Nada é guardado. Gasta um pouquinho mais de bateria.")
+        switchRow("Mostrar a ovelhinha", K.MASCOT, true)
+        seek("Ovelhinha fica com sono a partir de", K.NIGHT_START, 12, 23, D.NIGHT_START, "h")
+        seek("E acorda às", K.NIGHT_END, 0, 11, D.NIGHT_END, "h")
+
+        // ---- tela cheia
+        section("Tela cheia")
+        switchRow("Diminuir e sumir em tela cheia", K.FS_AUTOHIDE, true,
+            "Em vídeos e jogos: hora e bateria, depois só a hora, depois vira bolinha e some. Toque no topo (no meio) para trazer de volta.")
+        seek("Mostrar só a hora depois de", K.FS_T1, 2, 30, D.FS_T1, " s")
+        seek("Sumir depois de mais", K.FS_T2, 3, 60, D.FS_T2, " s")
+
         // ---- pílula
         section("Pílula")
         seek("Arredondamento da pílula (0 = quadrada)", K.PILL_RADIUS, 0, 32, D.PILL_RADIUS, " dp")
@@ -222,7 +241,7 @@ class SettingsActivity : Activity() {
         content.addView(TextView(this).apply {
             text = "Reserva (opcional)"
             textSize = 16f
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = PixelFont.get(this@SettingsActivity, true)
             setPadding(0, dp(18), 0, 0)
         })
         note(
@@ -260,11 +279,31 @@ class SettingsActivity : Activity() {
         content.addView(TextView(this).apply {
             text = title.uppercase()
             textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = PixelFont.get(this@SettingsActivity, true)
             setTextColor(accentUi)
             letterSpacing = 0.08f
             setPadding(0, dp(28), 0, dp(6))
         })
+    }
+
+    private fun choice(key: String, def: String, options: List<Pair<String, String>>) {
+        val group = android.widget.RadioGroup(this)
+        val cur = prefs.getString(key, def) ?: def
+        options.forEachIndexed { i, (value, label) ->
+            val rb = android.widget.RadioButton(this).apply {
+                id = 1000 + i
+                text = label
+                textSize = 15f
+                isChecked = value == cur
+                setPadding(0, dp(6), 0, dp(6))
+            }
+            group.addView(rb)
+        }
+        group.setOnCheckedChangeListener { _, checkedId ->
+            val idx = checkedId - 1000
+            if (idx in options.indices) prefs.edit().putString(key, options[idx].first).apply()
+        }
+        content.addView(group, LinearLayout.LayoutParams(MATCH_S, WRAP_S))
     }
 
     private fun note(text: String) {

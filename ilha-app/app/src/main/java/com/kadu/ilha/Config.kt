@@ -31,6 +31,13 @@ object K {
     const val COLUMNS = "columns"
     const val IOS_STYLE = "ios_style"
     const val PILL_RADIUS = "pill_radius"
+    const val THEME = "theme"              // nuvem | classico | adaptativo
+    const val FS_AUTOHIDE = "fs_autohide"
+    const val FS_T1 = "fs_t1"              // s até mostrar só a hora
+    const val FS_T2 = "fs_t2"              // s até sumir
+    const val NIGHT_START = "night_start"  // hora em que a ovelhinha fica com sono
+    const val NIGHT_END = "night_end"
+    const val MASCOT = "mascot"
     const val ATTACH_TOP = "attach_top"
     const val HIDE_STATUSBAR = "hide_statusbar"
     const val TOUCH_PAD = "touch_pad"
@@ -49,21 +56,25 @@ object K {
         PILL_W, PILL_H, PANEL_W, OFF_X, OFF_Y, BELOW_SB, RADIUS, OPACITY, BG, ACCENT,
         SHOW_CLOCK, SHOW_BATTERY, SHOW_MEDIA, SHOW_POPUP, SHOW_SLIDERS, SHOW_NOTIF_LIST,
         SHOW_AI, HAPTICS, TILES, TILE_ORDER, COLUMNS, IOS_STYLE, BLUR, GLASS_TINT,
-        PILL_RADIUS, ATTACH_TOP, HIDE_STATUSBAR, TOUCH_PAD
+        PILL_RADIUS, ATTACH_TOP, HIDE_STATUSBAR, TOUCH_PAD, THEME, MASCOT
     )
 }
 
 /** Valores padrão. */
 object D {
-    const val PILL_W = 170
-    const val PILL_H = 36
-    const val PANEL_W = 440
+    const val PILL_W = 200
+    const val PILL_H = 40
+    const val PANEL_W = 460
     const val OFF_X = 0
     const val OFF_Y = 6
     const val RADIUS = 30
     const val OPACITY = 100
-    const val PILL_RADIUS = 12
+    const val PILL_RADIUS = 20
     const val TOUCH_PAD = 16
+    const val FS_T1 = 5
+    const val FS_T2 = 15
+    const val NIGHT_START = 18
+    const val NIGHT_END = 6
     const val COLUMNS = 4
     const val BLUR = 30
     const val GLASS_TINT = 35
@@ -96,8 +107,13 @@ class Config private constructor(p: SharedPreferences) {
     val tiles: List<String> = (p.getString(K.TILES, null) ?: Tiles.DEFAULT)
         .split(',').map { it.trim() }.filter { Tiles.byId(it) != null }
     val columns = p.getInt(K.COLUMNS, D.COLUMNS)
-    // visual clássico (o primeiro); o estilo iOS foi desativado a pedido
-    val iosStyle = false
+    val theme = p.getString(K.THEME, "nuvem") ?: "nuvem"
+    val mascot = p.getBoolean(K.MASCOT, true)
+    val fsAutoHide = p.getBoolean(K.FS_AUTOHIDE, true)
+    val fsT1 = p.getInt(K.FS_T1, D.FS_T1)
+    val fsT2 = p.getInt(K.FS_T2, D.FS_T2)
+    val nightStart = p.getInt(K.NIGHT_START, D.NIGHT_START)
+    val nightEnd = p.getInt(K.NIGHT_END, D.NIGHT_END)
     val pillRadius = p.getInt(K.PILL_RADIUS, D.PILL_RADIUS)
     val attachTop = p.getBoolean(K.ATTACH_TOP, false)
     // faixa preta sobre a barra de status: removida a pedido

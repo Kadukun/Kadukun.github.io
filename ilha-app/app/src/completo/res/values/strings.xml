@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="a11y_desc">Permite que a Ilha fique por cima da barra de status, onde ficam a hora e as notificações, e que esconda essa barra com uma faixa preta. A Ilha não lê o conteúdo da tela.</string>
+    <string name="a11y_desc">Permite que a Ilha fique por cima da barra de status (onde ficam a hora e as notificações) e, no tema Adaptativo, que veja só a cor do topo da tela para combinar com ela. Nada é guardado nem enviado.</string>
 </resources>
