@@ -96,10 +96,12 @@ class Config private constructor(p: SharedPreferences) {
     val tiles: List<String> = (p.getString(K.TILES, null) ?: Tiles.DEFAULT)
         .split(',').map { it.trim() }.filter { Tiles.byId(it) != null }
     val columns = p.getInt(K.COLUMNS, D.COLUMNS)
-    val iosStyle = p.getBoolean(K.IOS_STYLE, true)
+    // visual clássico (o primeiro); o estilo iOS foi desativado a pedido
+    val iosStyle = false
     val pillRadius = p.getInt(K.PILL_RADIUS, D.PILL_RADIUS)
-    val attachTop = p.getBoolean(K.ATTACH_TOP, true)
-    val hideStatusBar = p.getBoolean(K.HIDE_STATUSBAR, true)
+    val attachTop = p.getBoolean(K.ATTACH_TOP, false)
+    // faixa preta sobre a barra de status: removida a pedido
+    val hideStatusBar = false
     val touchPad = p.getInt(K.TOUCH_PAD, D.TOUCH_PAD)
     val blur = p.getInt(K.BLUR, D.BLUR)
     val glassTint = p.getInt(K.GLASS_TINT, D.GLASS_TINT)

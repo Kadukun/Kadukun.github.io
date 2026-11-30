@@ -162,27 +162,12 @@ class SettingsActivity : Activity() {
                 "e deixe a Ilha fora de \"Apps em suspensão\"."
         )
 
-        // ---- barra de cima
-        section("Pílula e barra de cima")
-        switchRow("Encostar a ilha no topo", K.ATTACH_TOP, true,
-            "Com o modo acessibilidade ligado, a pílula vira uma continuação preta da barra de cima.")
-        switchRow("Esconder a barra de status da Samsung (faixa preta)", K.HIDE_STATUSBAR, true,
-            "Cobre hora, ícones e S Pen com uma faixa preta. Deslizar de cima ainda abre o painel da Samsung. Precisa do modo acessibilidade.")
+        // ---- pílula
+        section("Pílula")
         seek("Arredondamento da pílula (0 = quadrada)", K.PILL_RADIUS, 0, 32, D.PILL_RADIUS, " dp")
         seek("Área de toque extra em volta", K.TOUCH_PAD, 0, 40, D.TOUCH_PAD, " dp")
-
-        // ---- estilo
-        section("Estilo")
-        switchRow("Estilo iOS com vidro líquido", K.IOS_STYLE, true,
-            "Central em blocos como no iPhone, com fundo desfocado e vidro translúcido.")
-        seek("Desfoque do fundo", K.BLUR, 0, 60, D.BLUR, " dp")
-        seek("Cor no vidro (menos = mais transparente)", K.GLASS_TINT, 10, 90, D.GLASS_TINT, "%")
-        val blurOk = Build.VERSION.SDK_INT >= 31 &&
-            getSystemService(android.view.WindowManager::class.java).isCrossWindowBlurEnabled
-        if (!blurOk) {
-            note("⚠️ O desfoque está desativado no sistema agora (o modo de economia de bateria costuma desligar). " +
-                "A Ilha usa um vidro mais escuro no lugar.")
-        }
+        switchRow("Encostar a ilha no topo", K.ATTACH_TOP, false,
+            "Desligado, a ilha fica flutuando. Ligado (com o modo acessibilidade), ela gruda no topo da tela.")
 
         // ---- aparência
         section("Aparência")
