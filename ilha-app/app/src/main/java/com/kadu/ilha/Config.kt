@@ -30,6 +30,10 @@ object K {
     const val TILE_ORDER = "tile_order"
     const val COLUMNS = "columns"
     const val IOS_STYLE = "ios_style"
+    const val PILL_RADIUS = "pill_radius"
+    const val ATTACH_TOP = "attach_top"
+    const val HIDE_STATUSBAR = "hide_statusbar"
+    const val TOUCH_PAD = "touch_pad"
     const val BLUR = "blur"
     const val GLASS_TINT = "glass_tint"
     const val AI_GEMINI_KEY = "ai_gemini_key"
@@ -44,7 +48,8 @@ object K {
     val VISUAL = listOf(
         PILL_W, PILL_H, PANEL_W, OFF_X, OFF_Y, BELOW_SB, RADIUS, OPACITY, BG, ACCENT,
         SHOW_CLOCK, SHOW_BATTERY, SHOW_MEDIA, SHOW_POPUP, SHOW_SLIDERS, SHOW_NOTIF_LIST,
-        SHOW_AI, HAPTICS, TILES, TILE_ORDER, COLUMNS, IOS_STYLE, BLUR, GLASS_TINT
+        SHOW_AI, HAPTICS, TILES, TILE_ORDER, COLUMNS, IOS_STYLE, BLUR, GLASS_TINT,
+        PILL_RADIUS, ATTACH_TOP, HIDE_STATUSBAR, TOUCH_PAD
     )
 }
 
@@ -56,7 +61,9 @@ object D {
     const val OFF_X = 0
     const val OFF_Y = 6
     const val RADIUS = 30
-    const val OPACITY = 96
+    const val OPACITY = 100
+    const val PILL_RADIUS = 12
+    const val TOUCH_PAD = 16
     const val COLUMNS = 4
     const val BLUR = 30
     const val GLASS_TINT = 35
@@ -90,6 +97,10 @@ class Config private constructor(p: SharedPreferences) {
         .split(',').map { it.trim() }.filter { Tiles.byId(it) != null }
     val columns = p.getInt(K.COLUMNS, D.COLUMNS)
     val iosStyle = p.getBoolean(K.IOS_STYLE, true)
+    val pillRadius = p.getInt(K.PILL_RADIUS, D.PILL_RADIUS)
+    val attachTop = p.getBoolean(K.ATTACH_TOP, true)
+    val hideStatusBar = p.getBoolean(K.HIDE_STATUSBAR, true)
+    val touchPad = p.getInt(K.TOUCH_PAD, D.TOUCH_PAD)
     val blur = p.getInt(K.BLUR, D.BLUR)
     val glassTint = p.getInt(K.GLASS_TINT, D.GLASS_TINT)
 

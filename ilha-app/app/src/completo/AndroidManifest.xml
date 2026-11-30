@@ -11,5 +11,17 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+        <service
+            android:name=".IslandA11yService"
+            android:exported="true"
+            android:label="Ilha (ficar sobre a barra de status)"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/ilha_a11y" />
+        </service>
     </application>
 </manifest>

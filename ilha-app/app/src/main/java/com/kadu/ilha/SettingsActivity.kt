@@ -133,6 +133,12 @@ class SettingsActivity : Activity() {
             perm("Acesso às notificações", "Pop-ups de notificação e controle de música.",
                 { listenerEnabled() }) { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
         }
+        if (BuildConfig.NOTIFICATIONS) {
+            perm("Ficar por cima da barra de status", "Acessibilidade → Apps instalados → Ilha. Deixa a ilha no topo de verdade e com toque fácil.",
+                { IslandA11yService.instance != null || a11yEnabled() }) {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
         perm("Bateria sem restrições", "Impede a Samsung de fechar a ilha em segundo plano.",
             { getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName) }) { requestBattery() }
         perm("Alterar configurações do sistema", "Controle de brilho e rotação.",
@@ -155,6 +161,15 @@ class SettingsActivity : Activity() {
                 "Na Samsung, confira também Assistência do aparelho → Bateria → Limites de uso em segundo plano " +
                 "e deixe a Ilha fora de \"Apps em suspensão\"."
         )
+
+        // ---- barra de cima
+        section("Pílula e barra de cima")
+        switchRow("Encostar a ilha no topo", K.ATTACH_TOP, true,
+            "Com o modo acessibilidade ligado, a pílula vira uma continuação preta da barra de cima.")
+        switchRow("Esconder a barra de status da Samsung (faixa preta)", K.HIDE_STATUSBAR, true,
+            "Cobre hora, ícones e S Pen com uma faixa preta. Deslizar de cima ainda abre o painel da Samsung. Precisa do modo acessibilidade.")
+        seek("Arredondamento da pílula (0 = quadrada)", K.PILL_RADIUS, 0, 32, D.PILL_RADIUS, " dp")
+        seek("Área de toque extra em volta", K.TOUCH_PAD, 0, 40, D.TOUCH_PAD, " dp")
 
         // ---- estilo
         section("Estilo")
@@ -495,6 +510,11 @@ class SettingsActivity : Activity() {
         }
 
     // ================================================================ utilidades
+
+    private fun a11yEnabled(): Boolean {
+        val flat = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+        return flat.contains("$packageName/")
+    }
 
     private fun listenerEnabled(): Boolean {
         val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: return false

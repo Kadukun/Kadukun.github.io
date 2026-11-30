@@ -60,7 +60,15 @@ class IslandService : Service() {
         @Volatile
         var running = false
 
+        /** Instância em execução (para o serviço de acessibilidade avisar). */
+        var current: IslandService? = null
+            private set
+
+        @Volatile
+        var isStarting = false
+
         fun start(ctx: Context) {
+            isStarting = true
             ctx.startForegroundService(Intent(ctx, IslandService::class.java))
         }
 
@@ -75,6 +83,9 @@ class IslandService : Service() {
     private lateinit var nm: NotificationManager
     private var lp: WindowManager.LayoutParams? = null
     private var view: IslandView? = null
+    private var islandWm: WindowManager? = null
+    private var strip: android.view.View? = null
+    private var stripWm: WindowManager? = null
     private var hiddenByUser = false
     lateinit var ai: AiClient
         private set
@@ -104,6 +115,8 @@ class IslandService : Service() {
     override fun onCreate() {
         super.onCreate()
         running = true
+        isStarting = false
+        current = this
         wm = getSystemService(WindowManager::class.java)
         audio = getSystemService(AudioManager::class.java)
         nm = getSystemService(NotificationManager::class.java)
@@ -136,8 +149,10 @@ class IslandService : Service() {
                 if (view != null) {
                     hiddenByUser = true
                     removeIsland()
+                    removeStrip()
                 } else {
                     hiddenByUser = false
+                    showStrip()
                     showIsland()
                 }
             }
@@ -145,14 +160,19 @@ class IslandService : Service() {
                 Config.prefs(this).edit().putBoolean(K.ENABLED, false).apply()
                 stopSelf()
             }
-            else -> showIsland()
+            else -> {
+                Config.prefs(this).edit().putBoolean(K.ENABLED, true).apply()
+                showIsland()
+            }
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
         running = false
+        if (current === this) current = null
         removeIsland()
+        removeStrip()
         try { unregisterReceiver(batteryReceiver) } catch (e: Exception) { }
         try { unregisterReceiver(tickReceiver) } catch (e: Exception) { }
         Config.prefs(this).unregisterOnSharedPreferenceChangeListener(prefListener)
@@ -168,22 +188,84 @@ class IslandService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        removeStrip()
+        showStrip()
         view?.onScreenChanged()
         applyPosition()
     }
 
     // ---------------------------------------------------------------- janela
 
+    /** Com o modo acessibilidade ligado, a Ilha fica POR CIMA da barra de status. */
+    fun aboveStatusBar(): Boolean = IslandA11yService.instance != null
+
+    /** Pílula encostada no topo, como continuação da barra. */
+    fun attached(): Boolean = aboveStatusBar() && Config.load(this).attachTop
+
+    private fun host(): Pair<WindowManager, Int> {
+        val a = IslandA11yService.instance
+        return if (a != null) {
+            a.getSystemService(WindowManager::class.java) to WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        } else {
+            wm to WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        }
+    }
+
+    fun rebuildWindows() {
+        handler.post {
+            removeIsland()
+            removeStrip()
+            showStrip()
+            showIsland()
+        }
+    }
+
+    /** Faixa preta que cobre a barra de status. Não recebe toques: deslizar ainda abre o painel da Samsung. */
+    private fun showStrip() {
+        if (strip != null || hiddenByUser) return
+        val c = Config.load(this)
+        if (!aboveStatusBar() || !c.hideStatusBar) return
+        val (hwm, type) = host()
+        val v = android.view.View(this)
+        v.setBackgroundColor(c.bg or 0xFF000000.toInt())
+        val p = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            statusBarHeight(),
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.OPAQUE
+        )
+        p.gravity = Gravity.TOP
+        p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        p.title = "Ilha faixa"
+        try {
+            hwm.addView(v, p)
+            strip = v
+            stripWm = hwm
+        } catch (e: Exception) { }
+    }
+
+    private fun removeStrip() {
+        val v = strip ?: return
+        strip = null
+        try { stripWm?.removeView(v) } catch (e: Exception) { }
+        stripWm = null
+    }
+
     private fun showIsland() {
         if (view != null || hiddenByUser) return
-        if (!Settings.canDrawOverlays(this)) {
+        if (!aboveStatusBar() && !Settings.canDrawOverlays(this)) {
             updateNotification("Falta a permissão de sobreposição — toque para configurar")
             return
         }
+        val (hwm, type) = host()
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            type,
             flagsBase or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         )
@@ -196,8 +278,9 @@ class IslandService : Service() {
 
         val v = IslandView(this)
         try {
-            wm.addView(v.root, params)
+            hwm.addView(v.root, params)
             view = v
+            islandWm = hwm
             updateNotification(null)
         } catch (e: Exception) {
             updateNotification("Não foi possível mostrar a ilha: ${e.message}")
@@ -208,20 +291,25 @@ class IslandService : Service() {
         val v = view ?: return
         view = null
         v.dispose()
-        try { wm.removeView(v.root) } catch (e: Exception) { }
+        try { islandWm?.removeView(v.root) } catch (e: Exception) { }
+        islandWm = null
     }
 
     private fun computePosition(p: WindowManager.LayoutParams) {
         val c = Config.load(this)
         p.x = dp(c.offX)
-        p.y = dp(c.offY) + if (c.belowStatusBar) statusBarHeight() else 0
+        p.y = when {
+            attached() -> 0
+            aboveStatusBar() -> dp(c.offY)
+            else -> dp(c.offY) + if (c.belowStatusBar) statusBarHeight() else 0
+        }
     }
 
     fun applyPosition() {
         val p = lp ?: return
         val v = view ?: return
         computePosition(p)
-        try { wm.updateViewLayout(v.root, p) } catch (e: Exception) { }
+        try { islandWm?.updateViewLayout(v.root, p) } catch (e: Exception) { }
     }
 
     fun windowY(): Int = lp?.y ?: 0
@@ -246,13 +334,13 @@ class IslandService : Service() {
             if (Build.VERSION.SDK_INT >= 31) p.blurBehindRadius = 0
         }
         p.flags = f
-        try { wm.updateViewLayout(v.root, p) } catch (e: Exception) { }
+        try { islandWm?.updateViewLayout(v.root, p) } catch (e: Exception) { }
     }
 
     /** O desfoque entre janelas existe a partir do Android 12 e pode estar desligado (economia de bateria). */
     fun blurAvailable(): Boolean = Build.VERSION.SDK_INT >= 31 && wm.isCrossWindowBlurEnabled
 
-    private fun statusBarHeight(): Int {
+    fun statusBarHeight(): Int {
         val id = resources.getIdentifier("status_bar_height", "dimen", "android")
         return if (id > 0) resources.getDimensionPixelSize(id) else dp(24)
     }
@@ -327,6 +415,7 @@ class IslandService : Service() {
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when {
             key == K.ENABLED -> if (!Config.load(this).enabled) stopSelf()
+            key == K.HIDE_STATUSBAR || key == K.ATTACH_TOP || key == K.BG -> rebuildWindows()
             key != null && (key.startsWith("ai_") || key == K.START_ON_BOOT) -> Unit
             else -> {
                 view?.applyConfig()

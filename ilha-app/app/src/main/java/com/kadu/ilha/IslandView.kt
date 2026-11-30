@@ -133,6 +133,26 @@ class IslandView(private val svc: IslandService) {
     private val fg: Int
         get() = Ui.foregroundFor(cfg.bg)
 
+    private var rTop = 0f
+    private var rBottom = 0f
+
+    private fun setRadii(top: Float, bottom: Float) {
+        rTop = top.coerceAtLeast(0f)
+        rBottom = bottom.coerceAtLeast(0f)
+        bg.cornerRadii = floatArrayOf(rTop, rTop, rTop, rTop, rBottom, rBottom, rBottom, rBottom)
+    }
+
+    /** Altura da pílula: encostada no topo, ela cobre a barra de status inteira. */
+    private fun pillHeight(): Int {
+        val h = ctx.dp(cfg.pillH)
+        return if (svc.attached()) maxOf(h, svc.statusBarHeight()) else h
+    }
+
+    private fun pillRadius(): Float = minOf(ctx.dpf(cfg.pillRadius.toFloat()), pillHeight() / 2f)
+    private fun pillTopRadius(): Float = if (svc.attached()) 0f else pillRadius()
+    private fun panelTopRadius(): Float = if (svc.attached()) 0f else ctx.dpf(cfg.radius.toFloat())
+    private fun panelBottomRadius(): Float = ctx.dpf(cfg.radius.toFloat())
+
     private fun pillColor(): Int = Ui.withAlpha(cfg.bg, (cfg.opacity * 255 / 100).coerceIn(0, 255))
 
     private fun panelColor(): Int {
@@ -166,7 +186,7 @@ class IslandView(private val svc: IslandService) {
         shell.clipToOutline = true
         root.addView(
             shell,
-            FrameLayout.LayoutParams(ctx.dp(cfg.pillW), ctx.dp(cfg.pillH), Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+            FrameLayout.LayoutParams(ctx.dp(cfg.pillW), pillHeight(), Gravity.TOP or Gravity.CENTER_HORIZONTAL)
         )
 
         setupCollapsed()
@@ -236,7 +256,9 @@ class IslandView(private val svc: IslandService) {
                 svc.openIslandSettings()
             }
         })
-        collapsedRow.setOnTouchListener { _, ev -> detector.onTouchEvent(ev) }
+        // A área de toque é a janela inteira (pílula + margem invisível em volta),
+        // então não precisa acertar a pílula com precisão.
+        root.setOnTouchListener { _, ev -> if (expanded) false else detector.onTouchEvent(ev) }
     }
 
     private fun refreshCollapsedContent() {
@@ -272,7 +294,7 @@ class IslandView(private val svc: IslandService) {
     private fun refreshCollapsed() {
         refreshCollapsedContent()
         if (!expanded) {
-            animateShell(collapsedWidth(), ctx.dp(cfg.pillH), ctx.dp(cfg.pillH) / 2f, null)
+            animateShell(collapsedWidth(), pillHeight(), pillTopRadius(), pillRadius(), null)
         }
     }
 
@@ -316,17 +338,18 @@ class IslandView(private val svc: IslandService) {
 
     // ================================================================ animação
 
-    private fun animateShell(toW: Int, toH: Int, toR: Float, onEnd: (() -> Unit)?) {
+    private fun animateShell(toW: Int, toH: Int, toTop: Float, toBottom: Float, onEnd: (() -> Unit)?) {
         val lp = shell.layoutParams
         val fromW = if (shell.width > 0) shell.width else lp.width
         val fromH = if (shell.height > 0) shell.height else lp.height
         if (animator?.isRunning != true && fromW == toW && fromH == toH && lp.width == toW && lp.height == toH) {
-            bg.cornerRadius = toR
+            setRadii(toTop, toBottom)
             onEnd?.invoke()
             return
         }
         animator?.cancel()
-        val fromR = bg.cornerRadius
+        val fromTop = rTop
+        val fromBottom = rBottom
         val a = ValueAnimator.ofFloat(0f, 1f)
         a.duration = 420
         a.interpolator = OvershootInterpolator(0.9f)
@@ -334,7 +357,7 @@ class IslandView(private val svc: IslandService) {
             val f = it.animatedValue as Float
             lp.width = (fromW + (toW - fromW) * f).roundToInt().coerceAtLeast(1)
             lp.height = (fromH + (toH - fromH) * f).roundToInt().coerceAtLeast(1)
-            bg.cornerRadius = (fromR + (toR - fromR) * f).coerceAtLeast(0f)
+            setRadii(fromTop + (toTop - fromTop) * f, fromBottom + (toBottom - fromBottom) * f)
             shell.layoutParams = lp
         }
         a.addListener(object : AnimatorListenerAdapter() {
@@ -384,7 +407,7 @@ class IslandView(private val svc: IslandService) {
 
         haptic()
         applyPanelLook()
-        animateShell(w, h, ctx.dp(cfg.radius).toFloat()) {
+        animateShell(w, h, panelTopRadius(), panelBottomRadius()) {
             if (expanded) {
                 val lp = shell.layoutParams
                 lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
@@ -415,7 +438,7 @@ class IslandView(private val svc: IslandService) {
         collapsedRow.animate().alpha(1f).setStartDelay(160).setDuration(200).start()
         scroll.animate().alpha(0f).setStartDelay(0).setDuration(140).start()
 
-        animateShell(collapsedWidth(), ctx.dp(cfg.pillH), ctx.dp(cfg.pillH) / 2f) {
+        animateShell(collapsedWidth(), pillHeight(), pillTopRadius(), pillRadius()) {
             if (!expanded) scroll.visibility = View.GONE
         }
     }
@@ -790,6 +813,8 @@ class IslandView(private val svc: IslandService) {
 
     fun applyConfig() {
         cfg = Config.load(ctx)
+        val pad = ctx.dp(cfg.touchPad)
+        root.setPadding(pad, 0, pad, pad)
         if (expanded) applyPanelLook() else applyPillLook()
         val c = fg
         cLeft.setTextColor(c)
@@ -802,15 +827,15 @@ class IslandView(private val svc: IslandService) {
             lp.width = panelWidth()
             lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
             shell.layoutParams = lp
-            bg.cornerRadius = ctx.dp(cfg.radius).toFloat()
+            setRadii(panelTopRadius(), panelBottomRadius())
         } else {
             animator?.cancel()
             refreshCollapsedContent()
             val lp = shell.layoutParams
             lp.width = collapsedWidth()
-            lp.height = ctx.dp(cfg.pillH)
+            lp.height = pillHeight()
             shell.layoutParams = lp
-            bg.cornerRadius = ctx.dp(cfg.pillH) / 2f
+            setRadii(pillTopRadius(), pillRadius())
         }
     }
 
