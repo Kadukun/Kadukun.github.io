@@ -156,6 +156,19 @@ class SettingsActivity : Activity() {
                 "e deixe a Ilha fora de \"Apps em suspensão\"."
         )
 
+        // ---- estilo
+        section("Estilo")
+        switchRow("Estilo iOS com vidro líquido", K.IOS_STYLE, true,
+            "Central em blocos como no iPhone, com fundo desfocado e vidro translúcido.")
+        seek("Desfoque do fundo", K.BLUR, 0, 60, D.BLUR, " dp")
+        seek("Cor no vidro (menos = mais transparente)", K.GLASS_TINT, 10, 90, D.GLASS_TINT, "%")
+        val blurOk = Build.VERSION.SDK_INT >= 31 &&
+            getSystemService(android.view.WindowManager::class.java).isCrossWindowBlurEnabled
+        if (!blurOk) {
+            note("⚠️ O desfoque está desativado no sistema agora (o modo de economia de bateria costuma desligar). " +
+                "A Ilha usa um vidro mais escuro no lugar.")
+        }
+
         // ---- aparência
         section("Aparência")
         seek("Largura da pílula", K.PILL_W, 100, 400, D.PILL_W, " dp")

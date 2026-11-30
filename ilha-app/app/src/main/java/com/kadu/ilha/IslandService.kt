@@ -230,9 +230,27 @@ class IslandService : Service() {
     fun setWindowExpanded(expanded: Boolean) {
         val p = lp ?: return
         val v = view ?: return
-        p.flags = if (expanded) flagsBase else flagsBase or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        val c = Config.load(this)
+        var f = if (expanded) flagsBase else flagsBase or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        val glass = expanded && c.iosStyle
+        if (glass) {
+            // fundo escurecido e desfocado atrás do painel (vidro líquido)
+            f = f or WindowManager.LayoutParams.FLAG_DIM_BEHIND
+            p.dimAmount = 0.18f
+            if (blurAvailable() && c.blur > 0) {
+                f = f or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                p.blurBehindRadius = dp(c.blur)
+            }
+        } else {
+            p.dimAmount = 0f
+            if (Build.VERSION.SDK_INT >= 31) p.blurBehindRadius = 0
+        }
+        p.flags = f
         try { wm.updateViewLayout(v.root, p) } catch (e: Exception) { }
     }
+
+    /** O desfoque entre janelas existe a partir do Android 12 e pode estar desligado (economia de bateria). */
+    fun blurAvailable(): Boolean = Build.VERSION.SDK_INT >= 31 && wm.isCrossWindowBlurEnabled
 
     private fun statusBarHeight(): Int {
         val id = resources.getIdentifier("status_bar_height", "dimen", "android")

@@ -29,6 +29,9 @@ object K {
     const val TILES = "tiles"
     const val TILE_ORDER = "tile_order"
     const val COLUMNS = "columns"
+    const val IOS_STYLE = "ios_style"
+    const val BLUR = "blur"
+    const val GLASS_TINT = "glass_tint"
     const val AI_GEMINI_KEY = "ai_gemini_key"
     const val AI_GEMINI_MODEL = "ai_gemini_model"
     const val AI_WEB_SEARCH = "ai_web_search"
@@ -41,7 +44,7 @@ object K {
     val VISUAL = listOf(
         PILL_W, PILL_H, PANEL_W, OFF_X, OFF_Y, BELOW_SB, RADIUS, OPACITY, BG, ACCENT,
         SHOW_CLOCK, SHOW_BATTERY, SHOW_MEDIA, SHOW_POPUP, SHOW_SLIDERS, SHOW_NOTIF_LIST,
-        SHOW_AI, HAPTICS, TILES, TILE_ORDER, COLUMNS
+        SHOW_AI, HAPTICS, TILES, TILE_ORDER, COLUMNS, IOS_STYLE, BLUR, GLASS_TINT
     )
 }
 
@@ -49,12 +52,14 @@ object K {
 object D {
     const val PILL_W = 170
     const val PILL_H = 36
-    const val PANEL_W = 520
+    const val PANEL_W = 440
     const val OFF_X = 0
     const val OFF_Y = 6
     const val RADIUS = 30
     const val OPACITY = 96
     const val COLUMNS = 4
+    const val BLUR = 30
+    const val GLASS_TINT = 35
 }
 
 class Config private constructor(p: SharedPreferences) {
@@ -84,6 +89,9 @@ class Config private constructor(p: SharedPreferences) {
     val tiles: List<String> = (p.getString(K.TILES, null) ?: Tiles.DEFAULT)
         .split(',').map { it.trim() }.filter { Tiles.byId(it) != null }
     val columns = p.getInt(K.COLUMNS, D.COLUMNS)
+    val iosStyle = p.getBoolean(K.IOS_STYLE, true)
+    val blur = p.getInt(K.BLUR, D.BLUR)
+    val glassTint = p.getInt(K.GLASS_TINT, D.GLASS_TINT)
 
     val geminiKey = p.getString(K.AI_GEMINI_KEY, "") ?: ""
     val geminiModel = p.getString(K.AI_GEMINI_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL

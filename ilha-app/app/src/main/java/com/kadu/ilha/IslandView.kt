@@ -6,6 +6,7 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -15,6 +16,7 @@ import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.text.format.DateFormat
+import android.util.TypedValue
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -106,6 +108,7 @@ class IslandView(private val svc: IslandService) {
     private var mediaBox: LinearLayout? = null
     private var tilesBox: LinearLayout? = null
     private var notifBox: LinearLayout? = null
+    private var gridBox: LinearLayout? = null
     private var aiBox: LinearLayout? = null
     private var aiInput: EditText? = null
     private var aiQuestionView: TextView? = null
@@ -129,6 +132,29 @@ class IslandView(private val svc: IslandService) {
 
     private val fg: Int
         get() = Ui.foregroundFor(cfg.bg)
+
+    private fun pillColor(): Int = Ui.withAlpha(cfg.bg, (cfg.opacity * 255 / 100).coerceIn(0, 255))
+
+    private fun panelColor(): Int {
+        if (!cfg.iosStyle) return pillColor()
+        val pct = if (svc.blurAvailable()) cfg.glassTint else maxOf(cfg.glassTint, 82)
+        return Ui.withAlpha(cfg.bg, (pct * 255 / 100).coerceIn(0, 255))
+    }
+
+    private fun applyPanelLook() {
+        bg.setColor(panelColor())
+        if (cfg.iosStyle) bg.setStroke(ctx.dp(1), Ui.withAlpha(Color.WHITE, 0x40)) else bg.setStroke(0, 0)
+    }
+
+    private fun applyPillLook() {
+        bg.setColor(pillColor())
+        bg.setStroke(0, 0)
+    }
+
+    /** Fundo de vidro (estilo iOS) ou arredondado simples (clássico). */
+    private fun surface(radiusDp: Float, alpha: Int = 0x18): Drawable =
+        if (cfg.iosStyle) GlassDrawable(ctx.dpf(radiusDp), fg, ctx.dpf(1f))
+        else Ui.rounded(Ui.withAlpha(fg, alpha), ctx.dpf(radiusDp))
 
     init {
         root.isBackEnabled = { expanded }
@@ -357,6 +383,7 @@ class IslandView(private val svc: IslandService) {
             .start()
 
         haptic()
+        applyPanelLook()
         animateShell(w, h, ctx.dp(cfg.radius).toFloat()) {
             if (expanded) {
                 val lp = shell.layoutParams
@@ -380,6 +407,7 @@ class IslandView(private val svc: IslandService) {
         }
 
         refreshCollapsedContent()
+        applyPillLook()
         scroll.animate().cancel()
         collapsedRow.animate().cancel()
         collapsedRow.visibility = View.VISIBLE
@@ -427,13 +455,20 @@ class IslandView(private val svc: IslandService) {
             p.addView(box, topMargin(12))
         }
 
-        mediaBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }.also { p.addView(it, topMargin(12)) }
-        fillMedia()
+        mediaBox = null
+        tilesBox = null
+        gridBox = null
+        if (cfg.iosStyle) {
+            gridBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }.also { p.addView(it, topMargin(14)) }
+            fillGrid()
+        } else {
+            mediaBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }.also { p.addView(it, topMargin(12)) }
+            fillMedia()
+            tilesBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }.also { p.addView(it, topMargin(8)) }
+            fillTiles()
+        }
 
-        tilesBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }.also { p.addView(it, topMargin(8)) }
-        fillTiles()
-
-        if (cfg.showSliders) {
+        if (cfg.showSliders && !cfg.iosStyle) {
             askedWrite = false
             p.addView(slider("☀️", 255, svc.brightness()) { v ->
                 if (!svc.setBrightness(v) && !askedWrite) {
@@ -467,7 +502,7 @@ class IslandView(private val svc: IslandService) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(ctx.dp(10), ctx.dp(10), ctx.dp(10), ctx.dp(10))
-            background = Ui.rounded(Ui.withAlpha(fg, 0x18), ctx.dpf(18f))
+            background = surface(18f)
         }
         val art = ImageView(ctx).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -539,11 +574,7 @@ class IslandView(private val svc: IslandService) {
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER
         }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = ctx.dp(4) })
-        col.setOnClickListener {
-            haptic()
-            val close = svc.performTile(t.id)
-            if (close) collapse() else handler.postDelayed({ if (expanded) fillTiles() }, 300)
-        }
+        col.setOnClickListener { tileClick(t) }
         return col
     }
 
@@ -598,7 +629,7 @@ class IslandView(private val svc: IslandService) {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(ctx.dp(10), ctx.dp(8), ctx.dp(10), ctx.dp(8))
-                background = Ui.rounded(Ui.withAlpha(fg, 0x14), ctx.dpf(16f))
+                background = surface(18f, 0x14)
             }
             row.addView(ImageView(ctx).apply { setImageDrawable(appIcon(n.pkg)) },
                 LinearLayout.LayoutParams(ctx.dp(30), ctx.dp(30)))
@@ -642,7 +673,7 @@ class IslandView(private val svc: IslandService) {
             textSize = 15f
             setTextColor(fg)
             setHintTextColor(Ui.withAlpha(fg, 0x88))
-            background = Ui.rounded(Ui.withAlpha(fg, 0x1C), ctx.dpf(22f))
+            background = surface(22f, 0x1C)
             setPadding(ctx.dp(16), ctx.dp(8), ctx.dp(16), ctx.dp(8))
             setText(aiDraft)
             setSelection(aiDraft.length)
@@ -759,7 +790,7 @@ class IslandView(private val svc: IslandService) {
 
     fun applyConfig() {
         cfg = Config.load(ctx)
-        bg.setColor(Ui.withAlpha(cfg.bg, (cfg.opacity * 255 / 100).coerceIn(0, 255)))
+        if (expanded) applyPanelLook() else applyPillLook()
         val c = fg
         cLeft.setTextColor(c)
         cCenter.setTextColor(c)
@@ -794,11 +825,223 @@ class IslandView(private val svc: IslandService) {
     }
 
     fun onMediaChanged() {
-        if (expanded) fillMedia() else refreshCollapsed()
+        if (!expanded) refreshCollapsed()
+        else if (cfg.iosStyle) fillGrid() else fillMedia()
     }
 
     fun onTilesChanged() {
-        if (expanded) fillTiles()
+        if (!expanded) return
+        if (cfg.iosStyle) fillGrid() else fillTiles()
+    }
+
+    private fun tileClick(t: TileDef) {
+        haptic()
+        val close = svc.performTile(t.id)
+        if (close) collapse() else handler.postDelayed({ onTilesChanged() }, 300)
+    }
+
+    // ================================================================ central estilo iOS
+
+    private fun hrow() = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+
+    /**
+     * Grade da central como no iOS:
+     *  [conectividade 2x2] [música]           (ou barras, se não houver música)
+     *  [4 botões redondos] [brilho][volume]
+     *  [demais botões, em linhas de 4]
+     */
+    private fun fillGrid() {
+        val box = gridBox ?: return
+        box.removeAllViews()
+        val inner = panelWidth() - ctx.dp(36)
+        val gap = ctx.dp(12)
+        val half = (inner - gap) / 2
+        val small = (half - gap) / 2
+
+        val defs = cfg.tiles.mapNotNull { Tiles.byId(it) }
+        val conn = defs.take(4)
+        var rest = defs.drop(4)
+        val mediaOn = BuildConfig.NOTIFICATIONS && cfg.showMedia
+        val slidersOn = cfg.showSliders
+
+        // linha 1
+        val row1 = hrow()
+        if (conn.isNotEmpty()) row1.addView(connModule(conn, half), LinearLayout.LayoutParams(half, half))
+        val right: View? = when {
+            mediaOn -> mediaModule()
+            slidersOn -> slidersPair(small)
+            else -> null
+        }
+        if (right != null) {
+            row1.addView(right, LinearLayout.LayoutParams(half, half).apply {
+                if (conn.isNotEmpty()) marginStart = gap
+            })
+        }
+        if (row1.childCount > 0) box.addView(row1)
+
+        // linha 2: quatro botões + barras grossas
+        if (mediaOn && slidersOn) {
+            val four = rest.take(4)
+            rest = rest.drop(4)
+            val row2 = hrow()
+            val left = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            four.chunked(2).forEachIndexed { ri, pair ->
+                val r = hrow()
+                pair.forEachIndexed { i, t ->
+                    r.addView(roundTile(t, small), LinearLayout.LayoutParams(small, small).apply {
+                        if (i > 0) marginStart = gap
+                    })
+                }
+                left.addView(r, LinearLayout.LayoutParams(WRAP, WRAP).apply { if (ri > 0) topMargin = gap })
+            }
+            row2.addView(left, LinearLayout.LayoutParams(half, half))
+            row2.addView(slidersPair(small), LinearLayout.LayoutParams(half, half).apply { marginStart = gap })
+            box.addView(row2, LinearLayout.LayoutParams(MATCH, WRAP).apply { if (box.childCount > 0) topMargin = gap })
+        }
+
+        // demais botões
+        for (chunk in rest.chunked(4)) {
+            val r = hrow()
+            chunk.forEachIndexed { i, t ->
+                r.addView(roundTile(t, small), LinearLayout.LayoutParams(small, small).apply {
+                    if (i > 0) marginStart = gap
+                })
+            }
+            box.addView(r, LinearLayout.LayoutParams(MATCH, WRAP).apply { if (box.childCount > 0) topMargin = gap })
+        }
+    }
+
+    /** Bloco de conectividade: até 4 círculos dentro de um quadrado de vidro. */
+    private fun connModule(defs: List<TileDef>, size: Int): View {
+        val m = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = surface(30f)
+        }
+        val c = (size * 0.33f).toInt()
+        val g = (size * 0.09f).toInt()
+        defs.chunked(2).forEachIndexed { ri, pair ->
+            val r = hrow()
+            pair.forEachIndexed { i, t ->
+                r.addView(circle(t, c), LinearLayout.LayoutParams(c, c).apply { if (i > 0) marginStart = g })
+            }
+            m.addView(r, LinearLayout.LayoutParams(WRAP, WRAP).apply { if (ri > 0) topMargin = g })
+        }
+        return m
+    }
+
+    private fun circle(t: TileDef, size: Int): View = TextView(ctx).apply {
+        val active = svc.isTileActive(t.id)
+        text = svc.tileEmoji(t)
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, size * 0.42f)
+        gravity = Gravity.CENTER
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(if (active) cfg.accent else Ui.withAlpha(fg, 0x2A))
+        }
+        contentDescription = svc.tileLabel(t)
+        setOnClickListener { tileClick(t) }
+    }
+
+    /** Botão redondo de vidro (controles pequenos do iOS). */
+    private fun roundTile(t: TileDef, size: Int): View = TextView(ctx).apply {
+        val active = svc.isTileActive(t.id)
+        text = svc.tileEmoji(t)
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, size * 0.36f)
+        gravity = Gravity.CENTER
+        background = if (active) {
+            GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(cfg.accent)
+            }
+        } else {
+            GlassDrawable(size / 2f, fg, ctx.dpf(1f))
+        }
+        contentDescription = svc.tileLabel(t)
+        setOnClickListener { tileClick(t) }
+        setOnLongClickListener {
+            Toast.makeText(ctx, svc.tileLabel(t), Toast.LENGTH_SHORT).show()
+            true
+        }
+    }
+
+    /** Cartão de música quadrado. */
+    private fun mediaModule(): View {
+        val m = svc.mediaInfo()
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = surface(30f)
+            setPadding(ctx.dp(14), ctx.dp(14), ctx.dp(14), ctx.dp(10))
+        }
+        val top = hrow()
+        val art = ImageView(ctx).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = Ui.rounded(Ui.withAlpha(fg, 0x22), ctx.dpf(10f))
+            outlineProvider = ViewOutlineProvider.BACKGROUND
+            clipToOutline = true
+            if (m != null) {
+                val bmp = m.art
+                if (bmp != null) setImageBitmap(bmp) else setImageDrawable(appIcon(m.pkg))
+            }
+        }
+        top.addView(art, LinearLayout.LayoutParams(ctx.dp(46), ctx.dp(46)))
+        val texts = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(ctx.dp(10), 0, 0, 0)
+        }
+        texts.addView(tv(m?.title ?: "Nada tocando", 14f, bold = true).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        if (m != null && m.artist.isNotBlank()) {
+            texts.addView(tv(m.artist, 12f, alpha = 0.7f).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+        }
+        top.addView(texts, LinearLayout.LayoutParams(0, WRAP, 1f))
+        card.addView(top)
+        card.addView(View(ctx), LinearLayout.LayoutParams(MATCH, 0, 1f))
+
+        val controls = hrow()
+        fun ctl(label: String, action: () -> Unit) {
+            controls.addView(tv(label, 24f, alpha = if (m == null) 0.35f else 1f).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, ctx.dp(6), 0, ctx.dp(6))
+                if (m != null) setOnClickListener {
+                    haptic()
+                    action()
+                }
+            }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        }
+        ctl("⏮") { svc.mediaPrev() }
+        ctl(if (m?.playing == true) "⏸" else "▶") { svc.mediaToggle() }
+        ctl("⏭") { svc.mediaNext() }
+        card.addView(controls)
+
+        if (m != null) top.setOnClickListener { if (svc.sendPending(m.sessionActivity)) collapse() }
+        return card
+    }
+
+    /** Brilho e volume em barras grossas verticais. */
+    private fun slidersPair(w: Int): View {
+        val row = hrow()
+        askedWrite = false
+        val bright = GlassSlider(ctx, "☀️", 255, svc.brightness(), fg) { v ->
+            if (!svc.setBrightness(v) && !askedWrite) {
+                askedWrite = true
+                svc.requestWriteSettings()
+                collapse()
+            }
+        }
+        val vol = GlassSlider(ctx, "🔊", svc.volumeMax(), svc.volume(), fg) { v -> svc.setVolume(v) }
+        val gap = ctx.dp(12)
+        row.addView(bright, LinearLayout.LayoutParams(w, MATCH))
+        row.addView(vol, LinearLayout.LayoutParams(w, MATCH).apply { marginStart = gap })
+        return row
     }
 
     fun onBattery() {
