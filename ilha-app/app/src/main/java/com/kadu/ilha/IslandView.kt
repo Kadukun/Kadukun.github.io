@@ -163,7 +163,9 @@ class IslandView(private val svc: IslandService) {
 
         if (Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener { _, insets ->
-                onFullscreen(!insets.isVisible(WindowInsets.Type.statusBars()))
+                if (svc.isStatusBarHidden() == null && !svc.aboveStatusBar()) {
+                    onFullscreen(!insets.isVisible(WindowInsets.Type.statusBars()))
+                }
                 insets
             }
         }
@@ -273,6 +275,20 @@ class IslandView(private val svc: IslandService) {
     }
 
     private fun refreshCollapsedContent() {
+        val timeOnly = mode == Mode.FS_TIME || mode == Mode.FS_HIDDEN
+        if (timeOnly) collapsedRow.setPadding(0, 0, 0, 0) else collapsedRow.setPadding(ctx.dp(6), 0, ctx.dp(14), 0)
+        (cCenter.layoutParams as? LinearLayout.LayoutParams)?.let {
+            val m = if (timeOnly) 0 else ctx.dp(6)
+            if (it.marginStart != m) {
+                it.marginStart = m
+                it.marginEnd = m
+                cCenter.layoutParams = it
+            }
+        }
+        if (!timeOnly) {
+            cCenter.textSize = 13f
+            cCenter.ellipsize = TextUtils.TruncateAt.MARQUEE
+        }
         val p = peek
         val m = if (cfg.showMedia) svc.mediaInfo() else null
         val pp = pillPal()
@@ -285,6 +301,8 @@ class IslandView(private val svc: IslandService) {
                 cLeft.visibility = View.GONE
                 cCenter.text = timeText()
                 cCenter.typeface = font(true)
+                cCenter.textSize = 15f
+                cCenter.ellipsize = null
                 cRight.visibility = View.GONE
             }
             p != null -> {
@@ -333,7 +351,7 @@ class IslandView(private val svc: IslandService) {
     private fun screenH() = ctx.resources.displayMetrics.heightPixels
 
     private fun pillHeight(): Int = when (mode) {
-        Mode.FS_TIME, Mode.FS_HIDDEN -> ctx.dp(28)
+        Mode.FS_TIME, Mode.FS_HIDDEN -> ctx.dp(30)
         else -> {
             val h = ctx.dp(cfg.pillH)
             if (svc.attached()) maxOf(h, svc.statusBarHeight()) else h
@@ -341,7 +359,13 @@ class IslandView(private val svc: IslandService) {
     }
 
     private fun collapsedWidth(): Int {
-        if (mode == Mode.FS_TIME || mode == Mode.FS_HIDDEN) return ctx.dp(78)
+        if (mode == Mode.FS_TIME || mode == Mode.FS_HIDDEN) {
+            val paint = android.text.TextPaint().apply {
+                typeface = font(true)
+                textSize = ctx.resources.displayMetrics.scaledDensity * 15f
+            }
+            return (paint.measureText(timeText()) + ctx.dp(30)).toInt().coerceAtLeast(ctx.dp(56))
+        }
         val base = ctx.dp(cfg.pillW)
         val wide = peek != null || (cfg.showMedia && svc.mediaInfo()?.playing == true)
         val maxW = screenW() - ctx.dp(24)
@@ -559,8 +583,17 @@ class IslandView(private val svc: IslandService) {
 
     private fun checkFullscreen() {
         if (Build.VERSION.SDK_INT < 30) return
-        val ins = root.rootWindowInsets ?: return
-        onFullscreen(!ins.isVisible(WindowInsets.Type.statusBars()))
+        val hidden = svc.isStatusBarHidden() ?: run {
+            if (svc.aboveStatusBar()) return // sem a espiã, não dá para saber com segurança
+            val ins = root.rootWindowInsets ?: return
+            !ins.isVisible(WindowInsets.Type.statusBars())
+        }
+        onFullscreen(hidden)
+    }
+
+    /** Chamado pela janelinha espiã quando a barra de status aparece ou some. */
+    fun onStatusBarHint(hidden: Boolean) {
+        onFullscreen(hidden)
     }
 
     private fun onFullscreen(fs: Boolean) {

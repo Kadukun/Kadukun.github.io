@@ -88,6 +88,7 @@ class IslandService : Service() {
     private var view: IslandView? = null
     private var islandWm: WindowManager? = null
     private var strip: android.view.View? = null
+    private var spy: android.view.View? = null
     private var stripWm: WindowManager? = null
     private var hiddenByUser = false
     lateinit var ai: AiClient
@@ -144,6 +145,7 @@ class IslandService : Service() {
         setupTorch()
         setupMedia()
         showIsland()
+        showSpy()
         handler.postDelayed(sampleLoop, 2000)
     }
 
@@ -177,6 +179,7 @@ class IslandService : Service() {
         if (current === this) current = null
         removeIsland()
         removeStrip()
+        removeSpy()
         try { unregisterReceiver(batteryReceiver) } catch (e: Exception) { }
         try { unregisterReceiver(tickReceiver) } catch (e: Exception) { }
         Config.prefs(this).unregisterOnSharedPreferenceChangeListener(prefListener)
@@ -318,6 +321,48 @@ class IslandService : Service() {
     }
 
     fun windowY(): Int = lp?.y ?: 0
+
+    // ---------------------------------------------------------------- janelinha espiã
+    // Uma janela de 1 pixel, invisível e sem toque, que fica ABAIXO da barra de status.
+    // Ela recebe a informação real de quando a barra some (tela cheia), coisa que a
+    // ilha não recebe quando está por cima da barra (modo acessibilidade).
+
+    private fun showSpy() {
+        if (spy != null || Build.VERSION.SDK_INT < 30 || !Settings.canDrawOverlays(this)) return
+        val v = android.view.View(this)
+        val p = WindowManager.LayoutParams(
+            1, 1,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        p.gravity = Gravity.BOTTOM or Gravity.START
+        p.alpha = 0f
+        p.title = "Ilha espia"
+        v.setOnApplyWindowInsetsListener { _, ins ->
+            view?.onStatusBarHint(!ins.isVisible(android.view.WindowInsets.Type.statusBars()))
+            ins
+        }
+        try {
+            wm.addView(v, p)
+            spy = v
+        } catch (e: Exception) { }
+    }
+
+    private fun removeSpy() {
+        val v = spy ?: return
+        spy = null
+        try { wm.removeView(v) } catch (e: Exception) { }
+    }
+
+    /** null = não dá para saber (sem a espiã). */
+    fun isStatusBarHidden(): Boolean? {
+        if (Build.VERSION.SDK_INT < 30) return null
+        val ins = spy?.rootWindowInsets ?: return null
+        return !ins.isVisible(android.view.WindowInsets.Type.statusBars())
+    }
 
     /** Aberta = janela pode receber teclado e o botão voltar. */
     private var focusable = false

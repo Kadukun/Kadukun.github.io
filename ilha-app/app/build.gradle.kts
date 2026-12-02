@@ -11,8 +11,8 @@ android {
         applicationId = "com.kadu.ilha"
         minSdk = 29
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.5"
+        versionCode = 7
+        versionName = "1.5.1"
     }
 
     // Chave fixa: assim as próximas versões instalam por cima, sem desinstalar.
