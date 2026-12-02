@@ -139,6 +139,12 @@ class SettingsActivity : Activity() {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
         }
+        if (BuildConfig.NOTIFICATIONS) {
+            perm("Barras de som", "Deixa as barrinhas da ilha seguirem o som do vídeo/música. Não grava nada.",
+                { checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED }) {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2)
+            }
+        }
         perm("Bateria sem restrições", "Impede a Samsung de fechar a ilha em segundo plano.",
             { getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName) }) { requestBattery() }
         perm("Alterar configurações do sistema", "Controle de brilho e rotação.",

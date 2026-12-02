@@ -34,6 +34,8 @@ jobs:
           ./gradlew assembleLiteDebug assembleCompletoDebug --stacktrace
           cp app/build/outputs/apk/lite/debug/app-lite-debug.apk Ilha.apk
           cp app/build/outputs/apk/completo/debug/app-completo-debug.apk Ilha-completo.apk
+          mkdir -p pacote && cp Ilha-completo.apk instalador/*.bat pacote/
+          (cd pacote && zip -q ../Ilha-instalador.zip *)
 
       - uses: actions/upload-artifact@v4
         with:
@@ -47,7 +49,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="ilha-v1.0.${{ github.run_number }}"
-          gh release create "$TAG" Ilha.apk Ilha-completo.apk \
+          gh release create "$TAG" Ilha.apk Ilha-completo.apk Ilha-instalador.zip \
             --title "Ilha $TAG" \
             --notes "Ilha.apk = versão Lite (instala sem bloqueio do Play Protect). Ilha-completo.apk = com pop-ups de notificação e música (pode ser bloqueado pelo Play Protect)." \
             --latest

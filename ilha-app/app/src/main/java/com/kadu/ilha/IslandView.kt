@@ -104,7 +104,10 @@ class IslandView(private val svc: IslandService) {
     private val cCenter = TextView(ctx)
     private val cRight = TextView(ctx)
     private val cHeart = ImageView(ctx)
+    private val cBars = SoundBars(ctx, { svc.barLevels() }, Color.parseColor("#7FA7DC"))
     private val scroll = MaxHeightScrollView(ctx)
+    private val sticky = LinearLayout(ctx)
+    private var stickyShown = false
 
     // referências do painel aberto
     private var headerClock: TextView? = null
@@ -160,6 +163,10 @@ class IslandView(private val svc: IslandService) {
         scroll.overScrollMode = View.OVER_SCROLL_NEVER
         scroll.visibility = View.GONE
         shell.addView(scroll, FrameLayout.LayoutParams(panelWidth(), WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        sticky.orientation = LinearLayout.VERTICAL
+        sticky.visibility = View.GONE
+        shell.addView(sticky, FrameLayout.LayoutParams(panelWidth(), WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        scroll.setOnScrollChangeListener { _, _, y, _, _ -> updateSticky(y) }
 
         if (Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener { _, insets ->
@@ -198,6 +205,7 @@ class IslandView(private val svc: IslandService) {
         cCenter.typeface = PixelFont.get(ctx, false)
         cHeart.setImageDrawable(PixelIcons.of("heart", p.accent))
         cZ.setImageDrawable(zzzDrawable(p.accent))
+        cBars.setColor(p.accent)
     }
 
     private fun font(bold: Boolean = false) = PixelFont.get(ctx, bold)
@@ -234,6 +242,8 @@ class IslandView(private val svc: IslandService) {
         cRight.maxLines = 1
         collapsedRow.addView(cRight, LinearLayout.LayoutParams(WRAP, WRAP))
         collapsedRow.addView(cHeart, LinearLayout.LayoutParams(ctx.dp(14), ctx.dp(13)).apply { marginStart = ctx.dp(6) })
+        cBars.visibility = View.GONE
+        collapsedRow.addView(cBars, LinearLayout.LayoutParams(ctx.dp(22), ctx.dp(18)).apply { marginStart = ctx.dp(6) })
 
         val detector = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean = true
@@ -296,6 +306,8 @@ class IslandView(private val svc: IslandService) {
         cSheep.setImageDrawable(Sprites.sheep(ctx, false, night))
         cZ.visibility = if (night) View.VISIBLE else View.GONE
         cHeart.visibility = if (pp.cute && cfg.showBattery && mode != Mode.FS_TIME && p == null) View.VISIBLE else View.GONE
+        val playing = cfg.showMedia && m != null && m.playing
+        cBars.visibility = if (playing && p == null) View.VISIBLE else View.GONE
         when {
             mode == Mode.FS_TIME -> {
                 cLeft.visibility = View.GONE
@@ -311,13 +323,12 @@ class IslandView(private val svc: IslandService) {
                 cCenter.typeface = font(false)
                 cRight.visibility = View.GONE
             }
-            m != null && m.playing -> {
-                cLeft.visibility = View.GONE
-                cCenter.text = if (m.artist.isNotBlank()) "${m.title} — ${m.artist}" else m.title
-                cCenter.typeface = font(false)
-                cRight.visibility = View.VISIBLE
-                cRight.text = "♪"
-                cRight.setTextColor(pp.accent)
+            playing -> {
+                // vídeo ou música tocando: só a hora e as barras de som (sem o título)
+                cLeft.visibility = View.VISIBLE
+                cLeft.text = timeText()
+                cCenter.text = ""
+                cRight.visibility = View.GONE
                 cHeart.visibility = View.GONE
             }
             else -> {
@@ -364,10 +375,11 @@ class IslandView(private val svc: IslandService) {
                 typeface = font(true)
                 textSize = ctx.resources.displayMetrics.scaledDensity * 15f
             }
-            return (paint.measureText(timeText()) + ctx.dp(30)).toInt().coerceAtLeast(ctx.dp(56))
+            val bars = if (cfg.showMedia && svc.isPlaying()) ctx.dp(30) else 0
+            return (paint.measureText(timeText()) + ctx.dp(30) + bars).toInt().coerceAtLeast(ctx.dp(56))
         }
         val base = ctx.dp(cfg.pillW)
-        val wide = peek != null || (cfg.showMedia && svc.mediaInfo()?.playing == true)
+        val wide = peek != null
         val maxW = screenW() - ctx.dp(24)
         return (if (wide) (base * 1.8f).roundToInt() else base).coerceAtMost(maxW).coerceAtLeast(ctx.dp(60))
     }
@@ -518,6 +530,8 @@ class IslandView(private val svc: IslandService) {
 
     fun collapse() {
         if (!expanded) return
+        sticky.visibility = View.GONE
+        stickyShown = false
         hideKeyboard()
         expanded = false
         svc.setWindowExpanded(false)
@@ -936,7 +950,16 @@ class IslandView(private val svc: IslandService) {
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER
         }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = ctx.dp(4) })
+        val state = svc.tileState(t.id)
+        if (state != null) {
+            col.addView(tv(state, 10f, alpha = 0.65f).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(MATCH, WRAP))
+        }
         col.setOnClickListener { tileClick(t) }
+        col.setOnLongClickListener {
+            haptic()
+            if (svc.openTileSettings(t.id)) collapse()
+            true
+        }
         return col
     }
 
@@ -961,7 +984,7 @@ class IslandView(private val svc: IslandService) {
     private fun fillNotifs() {
         val box = notifBox ?: return
         box.removeAllViews()
-        val list = IslandBus.notifs.take(4)
+        val list = IslandBus.notifs.take(15)
         if (!cfg.showNotifList || list.isEmpty()) {
             box.visibility = View.GONE
             return
@@ -972,7 +995,7 @@ class IslandView(private val svc: IslandService) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        head.addView(tv("Notificações", 13.5f, bold = true), LinearLayout.LayoutParams(0, WRAP, 1f))
+        head.addView(tv("Notificações (${IslandBus.notifs.size})", 13.5f, bold = true), LinearLayout.LayoutParams(0, WRAP, 1f))
         head.addView(tv("Limpar", 13f, alpha = 0.7f).apply {
             setPadding(ctx.dp(12), ctx.dp(6), 0, ctx.dp(6))
             setOnClickListener { IslandBus.clear() }
@@ -1013,6 +1036,48 @@ class IslandView(private val svc: IslandService) {
                 collapse()
             }
             box.addView(row, topMargin(6))
+        }
+    }
+
+    /**
+     * Central de notificações: quando você rola até as notificações, elas sobem por cima
+     * dos atalhos e um cabeçalho fixo "Central de notificações" aparece no topo.
+     * Puxando para baixo, os atalhos voltam.
+     */
+    private fun updateSticky(scrollY: Int) {
+        val nb = notifBox
+        val show = expanded && nb != null && nb.visibility == View.VISIBLE && scrollY >= nb.top - ctx.dp(2)
+        if (show == stickyShown) return
+        stickyShown = show
+        if (show) {
+            val pal = panelPal()
+            sticky.removeAllViews()
+            sticky.setBackgroundColor(pal.panelBg)
+            sticky.setPadding(ctx.dp(18), ctx.dp(8), ctx.dp(18), ctx.dp(8))
+            sticky.addView(View(ctx).apply { background = Shapes.rounded(if (pal.line != 0) pal.line else pal.soft, ctx.dpf(3f)) },
+                LinearLayout.LayoutParams(ctx.dp(46), ctx.dp(5)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = ctx.dp(6) })
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            row.addView(tv("Central de notificações (${IslandBus.notifs.size})", 14.5f, bold = true), LinearLayout.LayoutParams(0, WRAP, 1f))
+            row.addView(tv("Limpar tudo", 13f, alpha = 0.7f).apply {
+                setPadding(ctx.dp(12), ctx.dp(4), 0, ctx.dp(4))
+                setOnClickListener { IslandBus.clear() }
+            })
+            sticky.addView(row)
+            sticky.addView(View(ctx).apply { setBackgroundColor(if (pal.line != 0) pal.line else pal.soft) },
+                LinearLayout.LayoutParams(MATCH, ctx.dp(2)).apply { topMargin = ctx.dp(8) })
+            val lp = sticky.layoutParams as FrameLayout.LayoutParams
+            lp.width = panelWidth()
+            sticky.layoutParams = lp
+            sticky.alpha = 0f
+            sticky.translationY = -ctx.dpf(8f)
+            sticky.visibility = View.VISIBLE
+            sticky.animate().alpha(1f).translationY(0f).setDuration(180).start()
+        } else {
+            sticky.animate().alpha(0f).translationY(-ctx.dpf(8f)).setDuration(140)
+                .withEndAction { if (!stickyShown) sticky.visibility = View.GONE }.start()
         }
     }
 

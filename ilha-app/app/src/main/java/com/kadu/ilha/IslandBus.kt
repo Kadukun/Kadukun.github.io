@@ -24,7 +24,7 @@ object IslandBus {
         val isNew = prev == null || prev.title != n.title || prev.text != n.text
         notifs.removeAll { it.key == n.key }
         notifs.add(0, n)
-        while (notifs.size > 8) notifs.removeAt(notifs.size - 1)
+        while (notifs.size > 20) notifs.removeAt(notifs.size - 1)
         if (isNew) onPosted?.invoke(n)
         onChanged?.invoke()
     }

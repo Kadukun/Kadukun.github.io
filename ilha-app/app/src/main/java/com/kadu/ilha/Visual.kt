@@ -396,3 +396,56 @@ fun zzzDrawable(color: Int): Drawable = PixelDrawable(PixelIcons.ICONS.getValue(
 
 /** Utilitário para medir sem bounds. */
 fun Drawable.boundsTo(r: Rect) { bounds = r }
+
+// =====================================================================
+// Barras de som em pixel (sobem e descem com o áudio)
+// =====================================================================
+class SoundBars(ctx: Context, private val source: () -> FloatArray, color: Int) : View(ctx) {
+    private val paint = Paint().apply { this.color = color; isAntiAlias = false }
+    private val shown = FloatArray(5)
+    private val ticker = object : Runnable {
+        override fun run() {
+            val t = source()
+            for (i in shown.indices) shown[i] += ((t.getOrElse(i) { 0f }) - shown[i]) * 0.55f
+            invalidate()
+            if (isAttachedToWindow && visibility == VISIBLE) postDelayed(this, 70)
+        }
+    }
+
+    fun setColor(c: Int) {
+        paint.color = c
+        invalidate()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        removeCallbacks(ticker)
+        post(ticker)
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(ticker)
+        super.onDetachedFromWindow()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        removeCallbacks(ticker)
+        if (visibility == VISIBLE && isAttachedToWindow) post(ticker)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val blocks = 6
+        val cell = height.toFloat() / (blocks * 2 - 1)        // quadradinho + espaço
+        val bw = width.toFloat() / (shown.size * 2 - 1)
+        for (i in shown.indices) {
+            val n = 1 + (shown[i].coerceIn(0f, 1f) * (blocks - 1)).toInt()
+            val left = i * bw * 2
+            for (b in 0 until n) {
+                val bottom = height - b * cell * 2
+                canvas.drawRect(left, bottom - cell * 1.4f, left + bw, bottom, paint)
+            }
+        }
+    }
+}

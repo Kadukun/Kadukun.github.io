@@ -77,6 +77,7 @@ set "PKG=com.kadu.ilha"
 echo.
 echo  Liberando as permissoes...
 "%ADB%" shell pm grant %PKG% android.permission.POST_NOTIFICATIONS >nul 2>nul
+"%ADB%" shell pm grant %PKG% android.permission.RECORD_AUDIO >nul 2>nul
 "%ADB%" shell appops set %PKG% SYSTEM_ALERT_WINDOW allow
 "%ADB%" shell appops set %PKG% WRITE_SETTINGS allow
 "%ADB%" shell cmd notification allow_dnd %PKG%

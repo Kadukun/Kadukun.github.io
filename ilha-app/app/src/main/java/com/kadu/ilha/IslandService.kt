@@ -2,6 +2,11 @@ package com.kadu.ilha
 
 import android.accessibilityservice.AccessibilityService
 import android.app.ActivityOptions
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.content.pm.PackageManager
+import android.media.audiofx.Visualizer
+import android.net.wifi.WifiManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -136,6 +141,10 @@ class IslandService : Service() {
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
             addAction(Intent.ACTION_SCREEN_ON)
         })
+        reg(radioReceiver, IntentFilter().apply {
+            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+        })
         Config.prefs(this).registerOnSharedPreferenceChangeListener(prefListener)
 
         IslandBus.onPosted = { n -> view?.peekNotif(n) }
@@ -182,6 +191,8 @@ class IslandService : Service() {
         removeSpy()
         try { unregisterReceiver(batteryReceiver) } catch (e: Exception) { }
         try { unregisterReceiver(tickReceiver) } catch (e: Exception) { }
+        try { unregisterReceiver(radioReceiver) } catch (e: Exception) { }
+        releaseVisualizer()
         Config.prefs(this).unregisterOnSharedPreferenceChangeListener(prefListener)
         IslandBus.onPosted = null
         IslandBus.onChanged = null
@@ -423,7 +434,7 @@ class IslandService : Service() {
 
     private fun startAsForeground() {
         val n = buildNotification(null)
-        if (Build.VERSION.SDK_INT >= 34) {
+        if (Build.VERSION.SDK_INT >= 34 && applicationInfo.targetSdkVersion >= 34) {
             startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(1, n)
@@ -559,6 +570,7 @@ class IslandService : Service() {
 
     private val mediaCallback = object : MediaController.Callback() {
         override fun onPlaybackStateChanged(state: PlaybackState?) {
+            updateVisualizer()
             view?.onMediaChanged()
         }
 
@@ -607,6 +619,7 @@ class IslandService : Service() {
         try { current?.unregisterCallback(mediaCallback) } catch (e: Exception) { }
         controller = best
         best?.registerCallback(mediaCallback, handler)
+        updateVisualizer()
         view?.onMediaChanged()
     }
 
@@ -654,11 +667,125 @@ class IslandService : Service() {
         } catch (e: Exception) { }
     }
 
+    // ---------------------------------------------------------------- barras de som
+
+    private var visualizer: Visualizer? = null
+    private val levels = FloatArray(5)
+    private var lastRealSound = 0L
+    private val fake = FloatArray(5)
+
+    fun isPlaying(): Boolean = controller?.playbackState?.state == PlaybackState.STATE_PLAYING
+
+    private fun updateVisualizer() {
+        val playing = isPlaying()
+        if (playing && visualizer == null) {
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+            try {
+                val v = Visualizer(0)
+                val range = Visualizer.getCaptureSizeRange()
+                v.captureSize = range[0].coerceAtLeast(128).coerceAtMost(range[1])
+                v.setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
+                    override fun onWaveFormDataCapture(vis: Visualizer?, waveform: ByteArray?, samplingRate: Int) {}
+                    override fun onFftDataCapture(vis: Visualizer?, fft: ByteArray?, samplingRate: Int) {
+                        if (fft != null) computeBands(fft)
+                    }
+                }, (Visualizer.getMaxCaptureRate() / 2).coerceAtMost(20000), false, true)
+                v.enabled = true
+                visualizer = v
+            } catch (e: Exception) {
+                visualizer = null
+            }
+        } else if (!playing) {
+            releaseVisualizer()
+        }
+    }
+
+    private fun releaseVisualizer() {
+        try { visualizer?.enabled = false } catch (e: Exception) { }
+        try { visualizer?.release() } catch (e: Exception) { }
+        visualizer = null
+        for (i in levels.indices) levels[i] = 0f
+    }
+
+    /** Divide o espectro em 5 faixas (graves → agudos). */
+    private fun computeBands(fft: ByteArray) {
+        val n = fft.size / 2
+        val edges = intArrayOf(1, 3, 6, 12, 24, n.coerceAtLeast(25))
+        var any = false
+        for (b in 0 until 5) {
+            var sum = 0.0
+            var cnt = 0
+            var k = edges[b]
+            while (k < edges[b + 1] && k < n) {
+                val re = fft[2 * k].toDouble()
+                val im = fft[2 * k + 1].toDouble()
+                sum += Math.hypot(re, im)
+                cnt++
+                k++
+            }
+            val avg = if (cnt > 0) sum / cnt else 0.0
+            val lv = (Math.log10(1.0 + avg) / 1.6).toFloat().coerceIn(0f, 1f)
+            levels[b] = lv
+            if (lv > 0.05f) any = true
+        }
+        if (any) lastRealSound = System.currentTimeMillis()
+    }
+
+    /** Altura de cada barra (0..1). Usa o som real; se não houver, dança sozinha. */
+    fun barLevels(): FloatArray {
+        if (!isPlaying()) {
+            for (i in fake.indices) fake[i] = 0.08f
+            return fake
+        }
+        if (visualizer != null && System.currentTimeMillis() - lastRealSound < 1500) return levels
+        for (i in fake.indices) {
+            val target = 0.2f + Math.random().toFloat() * 0.8f
+            fake[i] = fake[i] + (target - fake[i]) * 0.6f
+        }
+        return fake
+    }
+
+    // ---------------------------------------------------------------- Wi-Fi e Bluetooth
+
+    private val radioReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            view?.onTilesChanged()
+        }
+    }
+
+    private fun wifi(): WifiManager? = applicationContext.getSystemService(WifiManager::class.java)
+
+    private fun bt(): BluetoothAdapter? = try {
+        getSystemService(BluetoothManager::class.java)?.adapter
+    } catch (e: Exception) {
+        null
+    }
+
+    /** Texto de estado embaixo do atalho (null = sem estado). */
+    fun tileState(id: String): String? = when (id) {
+        "wifi", "bluetooth", "nao_perturbe", "rotacao", "lanterna" -> if (isTileActive(id)) "ligado" else "desligado"
+        else -> null
+    }
+
+    /** Segurar o atalho: abre o ajuste completo. */
+    fun openTileSettings(id: String): Boolean = when (id) {
+        "wifi" -> launch(Intent(Settings.ACTION_WIFI_SETTINGS))
+        "bluetooth" -> launch(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+        "internet" -> launch(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+        "nao_perturbe" -> launch(Intent("android.settings.ZEN_MODE_SETTINGS"))
+        "rotacao" -> launch(Intent(Settings.ACTION_DISPLAY_SETTINGS))
+        "som", "volume" -> launch(Intent(Settings.ACTION_SOUND_SETTINGS))
+        "lanterna", "camera", "calculadora", "timer", "ia" -> false
+        else -> performTile(id)
+    }
+
     // ---------------------------------------------------------------- atalhos
 
     fun isTileActive(id: String): Boolean = try {
         when (id) {
             "lanterna" -> torchOn
+            "wifi" -> wifi()?.isWifiEnabled == true
+            "bluetooth" -> bt()?.isEnabled == true
             "nao_perturbe" -> nm.currentInterruptionFilter.let {
                 it != NotificationManager.INTERRUPTION_FILTER_ALL &&
                     it != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
@@ -707,9 +834,28 @@ class IslandService : Service() {
                 }
                 return false
             }
-            "wifi" -> return launch(Intent(Settings.Panel.ACTION_WIFI))
+            "wifi" -> {
+                // liga/desliga direto (funciona porque o app é compilado com alvo do Android 9)
+                val w = wifi()
+                @Suppress("DEPRECATION")
+                val ok = try { if (w == null) false else w.setWifiEnabled(!w.isWifiEnabled) } catch (e: Exception) { false }
+                if (!ok) return launch(Intent(Settings.Panel.ACTION_WIFI))
+                handler.postDelayed({ view?.onTilesChanged() }, 900)
+                return false
+            }
             "internet" -> return launch(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY))
-            "bluetooth" -> return launch(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+            "bluetooth" -> {
+                val a = bt()
+                @Suppress("DEPRECATION")
+                val ok = try {
+                    if (a == null) false else if (a.isEnabled) a.disable() else a.enable()
+                } catch (e: Exception) {
+                    false
+                }
+                if (!ok) return launch(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                handler.postDelayed({ view?.onTilesChanged() }, 900)
+                return false
+            }
             "volume" -> return launch(Intent(Settings.Panel.ACTION_VOLUME))
             "camera" -> return launch(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
             "calculadora" -> return launch(

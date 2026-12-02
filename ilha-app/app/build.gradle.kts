@@ -10,9 +10,10 @@ android {
     defaultConfig {
         applicationId = "com.kadu.ilha"
         minSdk = 29
-        targetSdk = 35
-        versionCode = 7
-        versionName = "1.5.1"
+        // Alvo do Android 9: é o que ainda permite ligar/desligar Wi-Fi e Bluetooth direto.
+        targetSdk = 28
+        versionCode = 8
+        versionName = "1.6"
     }
 
     // Chave fixa: assim as próximas versões instalam por cima, sem desinstalar.
