@@ -437,7 +437,8 @@ class SoundBars(ctx: Context, private val source: () -> FloatArray, color: Int) 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val blocks = 6
-        val cell = height.toFloat() / (blocks * 2 - 1)        // quadradinho + espaço
+        // cabe sempre dentro da view: (blocos-1) passos de 2 células + o bloco de cima (1,4)
+        val cell = height.toFloat() / ((blocks - 1) * 2 + 1.4f)
         val bw = width.toFloat() / (shown.size * 2 - 1)
         for (i in shown.indices) {
             val n = 1 + (shown[i].coerceIn(0f, 1f) * (blocks - 1)).toInt()

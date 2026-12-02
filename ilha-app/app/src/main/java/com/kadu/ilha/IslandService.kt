@@ -707,10 +707,15 @@ class IslandService : Service() {
         for (i in levels.indices) levels[i] = 0f
     }
 
+    private var peak = 0.3f
+    private var fakeLoud = 0.5f
+    private val PROFILE = floatArrayOf(0.5f, 0.78f, 1f, 0.78f, 0.5f)
+
     /** Divide o espectro em 5 faixas (graves → agudos). */
     private fun computeBands(fft: ByteArray) {
         val n = fft.size / 2
         val edges = intArrayOf(1, 3, 6, 12, 24, n.coerceAtLeast(25))
+        val raw = FloatArray(5)
         var any = false
         for (b in 0 until 5) {
             var sum = 0.0
@@ -725,10 +730,22 @@ class IslandService : Service() {
             }
             val avg = if (cnt > 0) sum / cnt else 0.0
             val lv = (Math.log10(1.0 + avg) / 1.6).toFloat().coerceIn(0f, 1f)
-            levels[b] = lv
+            raw[b] = lv
             if (lv > 0.05f) any = true
         }
         if (any) lastRealSound = System.currentTimeMillis()
+        // volume geral com ganho automático (o grave sozinho não trava mais a barra no máximo)
+        val loud = raw[0] * 0.3f + raw[1] * 0.25f + raw[2] * 0.2f + raw[3] * 0.15f + raw[4] * 0.1f
+        peak = maxOf(peak * 0.992f, loud, 0.05f)
+        val l = (loud / peak).coerceIn(0f, 1f)
+        val avg = (raw.sum() / 5f).coerceAtLeast(0.01f)
+        // os picos maiores no centro, diminuindo para as laterais; cada lado usa uma faixa
+        // diferente do som para as barras não ficarem iguais
+        val src = intArrayOf(4, 2, 0, 1, 3)
+        for (i in 0 until 5) {
+            val vary = (raw[src[i]] / avg).coerceIn(0.75f, 1.15f)
+            levels[i] = (l * PROFILE[i] * vary).coerceIn(0f, 1f)
+        }
     }
 
     /** Altura de cada barra (0..1). Usa o som real; se não houver, dança sozinha. */
@@ -738,9 +755,10 @@ class IslandService : Service() {
             return fake
         }
         if (visualizer != null && System.currentTimeMillis() - lastRealSound < 1500) return levels
+        val beat = if (System.currentTimeMillis() % 560 < 120) 1f else 0.55f + Math.random().toFloat() * 0.35f
+        fakeLoud += (beat - fakeLoud) * 0.5f
         for (i in fake.indices) {
-            val target = 0.2f + Math.random().toFloat() * 0.8f
-            fake[i] = fake[i] + (target - fake[i]) * 0.6f
+            fake[i] = (fakeLoud * PROFILE[i] * (0.85f + Math.random().toFloat() * 0.3f)).coerceIn(0f, 1f)
         }
         return fake
     }

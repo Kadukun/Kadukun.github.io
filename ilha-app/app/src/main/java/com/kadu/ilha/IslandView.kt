@@ -139,7 +139,19 @@ class IslandView(private val svc: IslandService) {
         peek = null
         refreshCollapsed()
     }
-    private val fsToTime = Runnable { if (mode == Mode.FS_FULL && !expanded) setMode(Mode.FS_TIME) }
+    /** Em tela cheia com som: primeiro hora + barras; depois de ocioso, hora + bateria. */
+    private var fsIdle = false
+    private var barsOn = false
+    private val fsToTime = Runnable {
+        if (mode == Mode.FS_FULL && !expanded) {
+            if (barsOn && !fsIdle) {
+                fsIdle = true
+                refreshCollapsed()
+                scheduleFullscreenTimers()
+            } else setMode(Mode.FS_TIME)
+        }
+    }
+    private val afterPause = Runnable { if (!expanded) refreshCollapsed() }
     private val fsToHidden = Runnable { if (mode == Mode.FS_TIME && !expanded) vanish() }
     private val pollFullscreen = object : Runnable {
         override fun run() {
@@ -243,7 +255,7 @@ class IslandView(private val svc: IslandService) {
         collapsedRow.addView(cRight, LinearLayout.LayoutParams(WRAP, WRAP))
         collapsedRow.addView(cHeart, LinearLayout.LayoutParams(ctx.dp(14), ctx.dp(13)).apply { marginStart = ctx.dp(6) })
         cBars.visibility = View.GONE
-        collapsedRow.addView(cBars, LinearLayout.LayoutParams(ctx.dp(22), ctx.dp(18)).apply { marginStart = ctx.dp(6) })
+        collapsedRow.addView(cBars, LinearLayout.LayoutParams(ctx.dp(26), ctx.dp(18)).apply { marginStart = ctx.dp(6) })
 
         val detector = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean = true
@@ -307,7 +319,10 @@ class IslandView(private val svc: IslandService) {
         cZ.visibility = if (night) View.VISIBLE else View.GONE
         cHeart.visibility = if (pp.cute && cfg.showBattery && mode != Mode.FS_TIME && p == null) View.VISIBLE else View.GONE
         val playing = cfg.showMedia && m != null && m.playing
-        cBars.visibility = if (playing && p == null) View.VISIBLE else View.GONE
+        val wasBars = cBars.visibility == View.VISIBLE
+        val bars = playing && p == null && (mode == Mode.NORMAL || (mode == Mode.FS_FULL && !fsIdle))
+        barsOn = bars
+        cBars.visibility = if (bars) View.VISIBLE else View.GONE
         when {
             mode == Mode.FS_TIME -> {
                 cLeft.visibility = View.GONE
@@ -323,7 +338,7 @@ class IslandView(private val svc: IslandService) {
                 cCenter.typeface = font(false)
                 cRight.visibility = View.GONE
             }
-            playing -> {
+            bars -> {
                 // vídeo ou música tocando: só a hora e as barras de som (sem o título)
                 cLeft.visibility = View.VISIBLE
                 cLeft.text = timeText()
@@ -338,6 +353,11 @@ class IslandView(private val svc: IslandService) {
                 cRight.visibility = if (cfg.showBattery) View.VISIBLE else View.GONE
                 cRight.text = svc.batteryText().replace(" ⚡", "")
                 cRight.setTextColor(pp.text)
+                if (wasBars && cRight.visibility == View.VISIBLE) {
+                    cRight.alpha = 0f
+                    cRight.translationY = ctx.dpf(4f)
+                    cRight.animate().alpha(1f).translationY(0f).setDuration(260).start()
+                }
             }
         }
     }
@@ -375,8 +395,7 @@ class IslandView(private val svc: IslandService) {
                 typeface = font(true)
                 textSize = ctx.resources.displayMetrics.scaledDensity * 15f
             }
-            val bars = if (cfg.showMedia && svc.isPlaying()) ctx.dp(30) else 0
-            return (paint.measureText(timeText()) + ctx.dp(30) + bars).toInt().coerceAtLeast(ctx.dp(56))
+            return (paint.measureText(timeText()) + ctx.dp(30)).toInt().coerceAtLeast(ctx.dp(56))
         }
         val base = ctx.dp(cfg.pillW)
         val wide = peek != null
@@ -399,8 +418,9 @@ class IslandView(private val svc: IslandService) {
     /** Muda o tamanho da pílula recolhida (pop-up, música, modo tela cheia). */
     private fun animatePillSize(toW: Int, toH: Int, onEnd: (() -> Unit)? = null) {
         val lp = shell.layoutParams
-        val fromW = if (shell.width > 0) shell.width else lp.width
-        val fromH = if (shell.height > 0) shell.height else lp.height
+        if (animator?.isRunning == true && !expanded) return // fechando: o fim da animação já acerta o tamanho
+        val fromW = if (lp.width > 0) lp.width else shell.width
+        val fromH = if (lp.height > 0) lp.height else shell.height
         shell.radius = pillRadius()
         if (sizeAnimator?.isRunning != true && fromW == toW && fromH == toH && lp.width == toW && lp.height == toH) {
             setRowSize(toW, toH)
@@ -423,6 +443,22 @@ class IslandView(private val svc: IslandService) {
         a.addListener(endListener { onEnd?.invoke() })
         sizeAnimator = a
         a.start()
+    }
+
+    /**
+     * Quando a janela muda de largura, o Android às vezes mostra 1 quadro com o desenho
+     * novo ainda na posição antiga (pulinho para a esquerda). Escondemos só esse quadro.
+     */
+    private fun resizeWindowQuietly(change: () -> Unit) {
+        shell.alpha = 0f
+        change()
+        root.viewTreeObserver.addOnGlobalLayoutListener(object : android.view.ViewTreeObserver.OnGlobalLayoutListener {
+            override fun onGlobalLayout() {
+                root.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                root.postOnAnimation { root.postOnAnimation { shell.alpha = 1f } }
+            }
+        })
+        handler.postDelayed({ shell.alpha = 1f }, 120) // segurança
     }
 
     private fun endListener(onEnd: () -> Unit) = object : AnimatorListenerAdapter() {
@@ -575,12 +611,14 @@ class IslandView(private val svc: IslandService) {
         a.addListener(endListener {
             if (!expanded) {
                 scroll.visibility = View.GONE
-                val l = shell.layoutParams
-                l.width = tw.toInt()
-                l.height = th.toInt()
-                shell.layoutParams = l
-                shell.followBounds = true
-                shell.setShape(0f, 0f, tw, th, r1)
+                resizeWindowQuietly {
+                    val l = shell.layoutParams
+                    l.width = tw.toInt()
+                    l.height = th.toInt()
+                    shell.layoutParams = l
+                    shell.followBounds = true
+                    shell.setShape(l1, 0f, l1 + tw, th, r1) // continua no centro até o novo tamanho valer
+                }
                 applyPillLook()
                 if (fullscreen && cfg.fsAutoHide) {
                     if (mode == Mode.NORMAL) setMode(Mode.FS_FULL) else scheduleFullscreenTimers()
@@ -630,6 +668,7 @@ class IslandView(private val svc: IslandService) {
     }
 
     private fun setMode(m: Mode) {
+        if (m == Mode.FS_FULL && mode != Mode.FS_FULL) fsIdle = false
         mode = m
         handler.removeCallbacks(fsToTime)
         handler.removeCallbacks(fsToHidden)
@@ -1294,7 +1333,17 @@ class IslandView(private val svc: IslandService) {
     }
 
     fun onMediaChanged() {
-        if (expanded) fillMedia() else refreshCollapsed()
+        if (expanded) {
+            fillMedia()
+            return
+        }
+        handler.removeCallbacks(afterPause)
+        if (barsOn && !svc.isPlaying()) {
+            // pausou: deixa as barras descerem e só então mostra a bateria
+            handler.postDelayed(afterPause, 480)
+            return
+        }
+        refreshCollapsed()
     }
 
     fun onTilesChanged() {

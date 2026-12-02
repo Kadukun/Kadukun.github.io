@@ -12,8 +12,8 @@ android {
         minSdk = 29
         // Alvo do Android 9: é o que ainda permite ligar/desligar Wi-Fi e Bluetooth direto.
         targetSdk = 28
-        versionCode = 8
-        versionName = "1.6"
+        versionCode = 9
+        versionName = "1.6.1"
     }
 
     // Chave fixa: assim as próximas versões instalam por cima, sem desinstalar.
